@@ -1,0 +1,41 @@
+"""Runs every test of the project one after the other:   python run_tests.py
+
+None of them touches the network or a real Telegram account (a tiny fake Telethon is used), so they
+check the bot's own logic - not that Telegram accepts every call. Try the bot in a test group first.
+"""
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PY = sys.executable
+STEPS = [
+    ("pure logic (state, commands, spam detectors ...)", [PY, "-m", "unittest", "discover", "-s", "tests"]),
+    ("bot behaviour: roles, activation, forwarding", [PY, "tests/behaviour/test_behaviour.py"]),
+    ("bot behaviour: security features", [PY, "tests/behaviour/test_features.py"]),
+    ("bot behaviour: publishing, robots, copy mode", [PY, "tests/behaviour/test_publishing.py"]),
+    ("bot behaviour: categories, bot admins, help", [PY, "tests/behaviour/test_routes.py"]),
+    ("bot behaviour: weekly timers, channel rights", [PY, "tests/behaviour/test_schedule.py"]),
+    ("bot behaviour: pressing a robot's buttons", [PY, "tests/behaviour/test_press.py"]),
+    ("start-up smoke test", [PY, "tests/behaviour/smoke.py"]),
+]
+
+
+def main() -> int:
+    failed = 0
+    for name, cmd in STEPS:
+        done = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True)
+        output = (done.stdout + done.stderr).strip().splitlines()
+        summary = next((ln for ln in reversed(output) if ln.startswith(("OK", "FAILED", "ok:"))), "")
+        if done.returncode == 0:
+            print(f"  ok      {name}  {summary}")
+        else:
+            failed += 1
+            print(f"  FAILED  {name}")
+            print("\n".join("      " + ln for ln in output[-25:]))
+    print("\nall tests passed" if not failed else f"\n{failed} group(s) of tests FAILED")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,67 +1,45 @@
-"""GroupGuard - the Telethon part: receives events and acts on them."""
+"""GroupGuard - the Telethon part: receives events and acts on them.
+
+The work is split over several files that are mixed into one class:
+  moderation.py  - the automatic checks in groups (spam, new members, join requests ...)
+  groupcmds.py   - the commands managers type in a group (trust, lock, notes ...)
+  publishing.py  - channels and robots: forwarding / publishing and its rules
+  pressing.py    - robots with an admin panel: press their buttons instead of publishing their messages
+This file holds what they share (helpers, permissions) and the event handlers.
+"""
 from __future__ import annotations
 
 import asyncio
-import functools
-import logging
+import hmac
 import re
+import secrets
 import time
-from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from telethon import events, utils
 from telethon.tl import types
 
 import texts
-from commands import GROUP_COMMANDS, GROUP_ONLY, Command, norm, parse, parse_days, parse_switch
-from rules import FloodTracker, detect_ad
+from commands import (ANYONE_COMMANDS, GROUP_COMMANDS, GROUP_ONLY, OWNER_ONLY_GROUP, PUBLIC_COMMANDS,
+                      SWITCH_COMMANDS, Command, norm, parse, parse_days, parse_switch)
+from common import (DEAD_SESSION_ERRORS, RIGHTS_ERRORS, SERVICE_SENDERS, PickError, SessionDead,  # noqa: F401
+                    is_session_dead, log, safe)
+from groupcmds import GroupCommandsMixin
+from moderation import CONTENT_FEATURES, ModerationMixin
+from pressing import PressMixin
+from publishing import PublishingMixin
+from rules import FloodTracker
+from scheduling import ScheduleMixin
 from state import FEATURES, State
 
-log = logging.getLogger("groupguard")
-
 MAX_DAYS = 3650
-
-# Telegram's own service accounts (the automatic "linked channel" forwards in a
-# discussion group, anonymous-admin posts, "send as channel" posts). Never touch them.
-SERVICE_SENDERS = frozenset({777000, 1087968824, 136817688})
-
-# Errors that mean the Telegram login itself is dead (retrying is pointless).
-DEAD_SESSION_ERRORS = frozenset({
-    "AuthKeyDuplicatedError", "AuthKeyUnregisteredError", "AuthKeyInvalidError",
-    "SessionRevokedError", "SessionExpiredError", "UserDeactivatedError",
-    "UserDeactivatedBanError",
-})
-# Errors that mean "I am not allowed to do that in this chat".
-RIGHTS_ERRORS = frozenset({
-    "ChatAdminRequiredError", "MessageDeleteForbiddenError", "ChatWriteForbiddenError",
-    "UserAdminInvalidError", "RightForbiddenError", "ChatRestrictedError",
-    "ChannelPrivateError", "ChatForbiddenError",
-})
+CLAIM_TTL = 30 * 60            # a one-time "become bot admin" code is valid for 30 minutes
+CLAIM_MAX_FAILS = 10           # ... and after this many wrong codes in CLAIM_FAIL_WINDOW claiming is paused
+CLAIM_FAIL_WINDOW = 600
 
 
-class SessionDead(Exception):
-    """The saved Telegram login does not work any more."""
-
-
-def is_session_dead(exc: BaseException) -> bool:
-    return isinstance(exc, SessionDead) or type(exc).__name__ in DEAD_SESSION_ERRORS
-
-
-def safe(fn):
-    """Log an error inside a handler instead of letting it escape."""
-    @functools.wraps(fn)
-    async def wrapper(self, *args, **kwargs):
-        try:
-            return await fn(self, *args, **kwargs)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("error in %s", fn.__name__)
-    return wrapper
-
-
-class GroupGuard:
+class GroupGuard(ModerationMixin, GroupCommandsMixin, PublishingMixin, PressMixin, ScheduleMixin):
     def __init__(self, cfg, client, state: State, store, health):
         self.cfg = cfg
         self.client = client
@@ -69,15 +47,19 @@ class GroupGuard:
         self.store = store
         self.health = health
         self.me = None
-        self.queue: asyncio.Queue = asyncio.Queue()
         self.flood = FloodTracker(cfg.flood_max, cfg.flood_window, cfg.spam_repeat, cfg.spam_window)
         self._dirty = asyncio.Event()
         state.on_change = self._dirty.set
         self._bg = set()
         self._perm_cache: Dict[Tuple[int, int], Tuple[float, Tuple[bool, bool]]] = {}
         self._throttles: Dict[tuple, float] = {}
-        self._seen = deque(maxlen=1000)
-        self._seen_set = set()
+        self._claim: Optional[Tuple[str, float]] = None     # (one-time code, expiry on the monotonic clock)
+        self._claim_fails: list = []                         # monotonic times of wrong codes
+        self._claim_lock_until = 0.0
+        self._init_publishing()
+        self._init_press()
+        self._init_schedule()
+        self._init_moderation()
         self._owner_handlers = {
             "help": self._o_help,
             "status": self._o_status,
@@ -85,15 +67,21 @@ class GroupGuard:
             "addadmin": self._o_addadmin,
             "rmadmin": self._o_rmadmin,
             "admins": self._o_admins,
-            "addsrc": lambda e, c: self._o_chan_add(e, c, "src"),
-            "rmsrc": lambda e, c: self._o_chan_rm(e, c, "src"),
-            "srcs": lambda e, c: self._o_chan_list(e, c, "src"),
-            "adddst": lambda e, c: self._o_chan_add(e, c, "dst"),
-            "rmdst": lambda e, c: self._o_chan_rm(e, c, "dst"),
-            "dsts": lambda e, c: self._o_chan_list(e, c, "dst"),
-            "addbot": self._o_addbot,
-            "rmbot": self._o_rmbot,
-            "bots": self._o_bots,
+            "gban": self._o_gban,
+            "ungban": self._o_ungban,
+            "gbans": self._o_gbans,
+            "castest": self._o_castest,
+        }
+        self._owner_handlers.update(self._publishing_handlers())
+        self._owner_handlers.update(self._press_handlers())
+        self._owner_handlers.update(self._schedule_handlers())
+        # commands a manager types in a group (the ones not handled in _group_command itself)
+        self._group_handlers = {
+            "trust": self._g_trust, "trusted": self._g_trusted, "markspam": self._g_markspam,
+            "antispam": self._g_antispam, "lock": self._g_lock, "unlock": self._g_unlock,
+            "slow": self._g_slow, "welcome": self._g_welcome, "rules": self._g_rules,
+            "note": self._g_note, "delnote": self._g_delnote, "notes": self._g_notes,
+            "gban": self._g_gban, "ungban": self._g_ungban,
         }
 
     # ================================================================ life cycle
@@ -111,7 +99,9 @@ class GroupGuard:
         c.add_event_handler(self.on_edit, events.MessageEdited())
         c.add_event_handler(self.on_album, events.Album())
         c.add_event_handler(self.on_chat_action, events.ChatAction())
-        for coro in (self._worker(), self._saver(), self._maintenance()):
+        c.add_event_handler(self.on_raw, events.Raw(types.UpdatePendingJoinRequests))
+        for coro in (self._worker(), self._press_worker(), self._saver(), self._maintenance(),
+                     self._joinreq_poller(), self._sched_loop()):
             self._spawn(coro)
         # a quiet "I am up" message: proves to the owner that the login works
         self._spawn(self.notify_owner("🟢 ربات آنلاین شد. برای راهنما بنویس: /help", silent=True))
@@ -154,10 +144,14 @@ class GroupGuard:
             try:
                 for cid, title in self.state.expire_due():
                     await self.notify_owner(f"⏰ مدت فعالیت ربات در گروه «{title or cid}» تمام شد و غیرفعال شد.")
+                await self._unlock_due()
                 self.flood.sweep()
                 now = time.monotonic()
                 self._perm_cache = {k: v for k, v in self._perm_cache.items() if v[0] > now}
                 self._throttles = {k: v for k, v in self._throttles.items() if v > now}
+                self._prune_moderation(now)
+                self._prune_publishing()
+                self._prune_press()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -196,10 +190,18 @@ class GroupGuard:
             return "channel"
         return None
 
-    async def _reply(self, event, text: str) -> None:
+    async def _reply(self, event, text: str, md: bool = False) -> None:
         try:
             for part in texts.chunk(text):
-                await event.reply(part)
+                try:
+                    if md:
+                        await event.reply(part, parse_mode="md")
+                    else:
+                        await event.reply(part)
+                except Exception:
+                    if not md:
+                        raise
+                    await event.reply(part)       # broken markdown: send it as plain text
         except Exception as e:
             log.warning("reply failed: %s", e)
 
@@ -209,17 +211,27 @@ class GroupGuard:
         except Exception as e:
             log.warning("could not message the owner: %s", e)
 
-    async def _notice(self, chat_id: int, text: str, md: bool = False, keep: bool = False) -> None:
-        """Short message in a group that deletes itself after NOTICE_TTL seconds."""
-        if not keep and self.cfg.notice_ttl <= 0:
-            return
+    async def _notice(self, chat_id: int, text: str, md: bool = False, keep: bool = False,
+                      ttl: Optional[int] = None):
+        """Short message in a group that deletes itself after `ttl` seconds
+        (default NOTICE_TTL; `keep` = never). Returns the sent message or None."""
+        if ttl is None and not keep and self.cfg.notice_ttl <= 0:
+            return None
         try:
             m = await self.client.send_message(chat_id, text, parse_mode="md" if md else None)
         except Exception as e:
             log.debug("notice failed in %s: %s", chat_id, e)
-            return
+            m = None
+            if md and type(e).__name__ not in RIGHTS_ERRORS:      # maybe broken markdown: try plain text
+                try:
+                    m = await self.client.send_message(chat_id, text)
+                except Exception:
+                    m = None
+            if m is None:
+                return None
         if not keep:
-            self._spawn(self._delete_later(m, self.cfg.notice_ttl))
+            self._spawn(self._delete_later(m, ttl if ttl is not None else self.cfg.notice_ttl))
+        return m
 
     async def _delete_later(self, message, seconds: int) -> None:
         await asyncio.sleep(seconds)
@@ -229,14 +241,13 @@ class GroupGuard:
             pass
 
     async def _mention(self, event, uid: int) -> str:
-        name = "کاربر"
+        name = ""
         try:
             s = await event.get_sender()
-            name = getattr(s, "first_name", None) or getattr(s, "title", None) or name
+            name = getattr(s, "first_name", None) or getattr(s, "title", None) or ""
         except Exception:
             pass
-        name = re.sub(r"[\[\]()*_`~]", "", name).strip() or "کاربر"
-        return f"[{name}](tg://user?id={uid})"
+        return self._md_mention(uid, name)
 
     async def _perm(self, chat_id: int, uid: int) -> Optional[Tuple[bool, bool]]:
         """(is_admin, is_creator) of a user in a chat, cached for 5 minutes.
@@ -271,6 +282,7 @@ class GroupGuard:
             "admin": admin,
             "delete": admin and bool(getattr(p, "delete_messages", False)),
             "ban": admin and bool(getattr(p, "ban_users", False)),
+            "invite": admin and bool(getattr(p, "invite_users", True)),
         }
 
     async def _rights_hint(self, chat_id: int) -> str:
@@ -284,10 +296,14 @@ class GroupGuard:
         if not r["admin"]:
             return "\n⚠️ من هنوز ادمین این گروه نیستم؛ بدون ادمین بودن نمی‌توانم پیام حذف کنم یا کاربری را محدود کنم."
         missing = []
-        if not r["delete"]:
+        if not r["delete"] and any(g.get(f) for f in (
+                "links", "service", "signals", "similar", "alphabet", "antichannel", "reports", "flood")):
             missing.append("«حذف پیام‌ها»")
-        if g.get("flood") and not r["ban"]:
+        if not r["ban"] and any(g.get(f) for f in (
+                "flood", "similar", "reports", "names", "cas", "kickbots")):
             missing.append("«محدود کردن کاربران»")
+        if g.get("joinreq") and not r["invite"]:
+            missing.append("«افزودن اعضا»")
         return f"\n⚠️ دسترسی {' و '.join(missing)} را به من بدهید." if missing else ""
 
     def _rights_problem(self, chat_id: int, exc: Exception) -> None:
@@ -304,9 +320,9 @@ class GroupGuard:
                 keep=True,
             ))
 
-    async def _delete(self, chat_id: int, ids: List[int]) -> bool:
+    async def _delete(self, chat_id: int, ids) -> bool:
         try:
-            await self.client.delete_messages(chat_id, ids)
+            await self.client.delete_messages(chat_id, list(ids))
             return True
         except Exception as e:
             self._rights_problem(chat_id, e)
@@ -338,8 +354,11 @@ class GroupGuard:
 
     @safe
     async def on_edit(self, event) -> None:
-        if await self._kind(event) == "group":
+        kind = await self._kind(event)
+        if kind == "group":
             await self._group(event, edited=True)
+        elif kind == "private":
+            await self._private_edit(event)
 
     @safe
     async def on_album(self, event) -> None:
@@ -348,20 +367,23 @@ class GroupGuard:
             return
         kind = await self._kind(event)
         if kind == "private" and msgs[0].sender_id in self.state.bots:
+            if self.state.bot_mode(msgs[0].sender_id) == "press":
+                return      # "press mode": the robot's messages are never published (and an album has no buttons)
             self._enqueue("publish", event.chat_id, msgs)
         elif kind == "channel" and event.chat_id in self.state.sources:
             self._enqueue("mirror", event.chat_id, msgs)
 
     @safe
     async def on_chat_action(self, event) -> None:
-        """Delete the 'X joined / X left' service messages."""
-        if not (event.user_joined or event.user_added or event.user_left or event.user_kicked):
-            return
-        if event.action_message is None or event.is_private:
+        """Somebody joined / left / was added / was removed."""
+        joined = event.user_joined or event.user_added
+        if not (joined or event.user_left or event.user_kicked) or event.is_private:
             return
         chat_id = event.chat_id
-        if self.state.feature_on(chat_id, "service"):
+        if event.action_message is not None and self.state.feature_on(chat_id, "service"):
             await self._delete(chat_id, [event.action_message.id])
+        if joined and self.state.is_active(chat_id):
+            await self._new_members(event)
 
     # ------------------------------------------------------------ private chat
     async def _private(self, event) -> None:
@@ -375,9 +397,36 @@ class GroupGuard:
         if sender == self.cfg.owner_id:
             await self._owner_private(event)
         elif not event.out and sender in self.state.bots:
+            if self.state.bot_mode(sender) == "press":
+                # a robot with an admin panel: its messages are NOT published; its buttons are pressed
+                await self._robot_message(event.message, sender)
+                return
             if event.grouped_id:
                 return  # albums are handled by on_album
             self._enqueue("publish", event.chat_id, [event.message])
+        elif not event.out and sender is not None and sender > 0:
+            cmd = parse(event.raw_text)             # anybody else: only «!پذیرش کد» is understood
+            if cmd is not None and cmd.name in ANYONE_COMMANDS:
+                await self._claim_code(event, cmd, sender)
+
+    async def _private_edit(self, event) -> None:
+        """A message in a private chat was edited. Only a robot in "press mode" matters: when it edits
+        its message (the counter on a button, a new button ...) the button may have to be pressed now."""
+        sender = event.sender_id
+        if event.out or sender is None or sender not in self.state.bots:
+            return
+        if self.state.bot_mode(sender) == "press":
+            await self._robot_message(event.message, sender)
+
+    async def _run_owner_handler(self, event, cmd: Command) -> Optional[str]:
+        handler = self._owner_handlers.get(cmd.name)
+        if handler is None:
+            return None
+        try:
+            return await handler(event, cmd)
+        except Exception as e:
+            log.exception("owner command %s failed", cmd.name)
+            return f"⚠️ خطا: {type(e).__name__}: {e}"
 
     async def _owner_private(self, event) -> None:
         cmd = parse(event.raw_text)
@@ -386,14 +435,7 @@ class GroupGuard:
         if cmd.name in GROUP_ONLY:
             await self._reply(event, "این دستور را داخل خود گروه بنویس.")
             return
-        handler = self._owner_handlers.get(cmd.name)
-        if handler is None:
-            return
-        try:
-            text = await handler(event, cmd)
-        except Exception as e:
-            log.exception("owner command %s failed", cmd.name)
-            text = f"⚠️ خطا: {type(e).__name__}: {e}"
+        text = await self._run_owner_handler(event, cmd)
         if text:
             await self._reply(event, text)
 
@@ -415,86 +457,125 @@ class GroupGuard:
                 return
             sender = self.me.id
         cmd = None if edited else parse(event.raw_text)
-        if cmd is not None and cmd.name in GROUP_COMMANDS:
+        if cmd is not None and cmd.name in ANYONE_COMMANDS:
+            if not event.out and await self._claim_code(event, cmd, sender):
+                return  # a right code: this person is a bot admin now
+            # a wrong code (or no code handed out) is an ordinary message: the normal rules apply
+        elif cmd is not None and cmd.name in GROUP_COMMANDS:
             if await self._group_command(event, cmd, sender):
                 return  # a command from someone who may give it
             # anybody else typing "!on" is an ordinary member: the normal rules apply
 
-        # ---- security rules (only in active groups, never for our own messages)
-        if event.out or sender is None or sender <= 0 or sender in SERVICE_SENDERS:
+        # ---- everything below: only in active groups, never for our own messages
+        if event.out or sender is None or sender in SERVICE_SENDERS:
             return
         if not self.state.is_active(chat_id):
             return
         g = self.state.group(chat_id)
-        if not (g["links"] or g["flood"]) or self._exempt(sender):
+        if sender <= 0:                     # a channel (or an anonymous admin) writing
+            if g["antichannel"] and not edited:
+                await self._antichannel(event, g, sender)
             return
-        msg = event.message
-        text = msg.message or ""
-
-        if g["links"] and self._ad_reason(msg, text):
-            if await self._is_group_admin(chat_id, sender) is not False:
-                return  # a group admin (or we could not tell): leave it alone
-            if await self._delete(chat_id, [msg.id]) and self._allow(("ad-notice", chat_id, sender), 60):
-                who = await self._mention(event, sender)
-                await self._notice(chat_id, f"🚫 {who} ارسال لینک و تبلیغ در این گروه ممنوع است.", md=True)
+        if not edited:
+            await self._note_lookup(event, sender)       # "#name" shows a saved note
+        if self._exempt(sender) or self.state.is_trusted(chat_id, sender):
             return
-
-        if g["flood"] and not edited:
-            hit = self.flood.hit(chat_id, sender, msg.id, text)
-            if hit and await self._is_group_admin(chat_id, sender) is False:
-                await self._punish_flood(event, sender, hit[0], hit[1])
-
-    def _ad_reason(self, msg, text: str) -> Optional[str]:
-        names = [type(e).__name__ for e in (msg.entities or [])]
-        fwd = getattr(msg, "fwd_from", None)
-        from_channel = bool(fwd and isinstance(getattr(fwd, "from_id", None), types.PeerChannel))
-        return detect_ad(text, names, from_channel, self.cfg.ad_rules)
-
-    async def _punish_flood(self, event, uid: int, kind: str, ids: List[int]) -> None:
-        chat_id = event.chat_id
-        await self._delete(chat_id, ids)
-        muted = await self._mute(chat_id, uid, self.cfg.mute_minutes)
-        if not self._allow(("flood-notice", chat_id, uid), 30):
+        if not any(g[f] for f in CONTENT_FEATURES):
             return
-        who = await self._mention(event, uid)
-        what = "ارسال پیام تکراری" if kind == "spam" else "ارسال پیاپی پیام"
-        if muted:
-            text = f"🔇 {who} به‌دلیل {what}، {self.cfg.mute_minutes} دقیقه محدود شد."
-        else:
-            text = f"🚫 {who} {what} در این گروه ممنوع است."
-        await self._notice(chat_id, text, md=True)
+        await self._screen(event, g, sender, edited)
 
     # ------------------------------------------------------------ group commands
+    @staticmethod
+    def _management_form(cmd: Command) -> bool:
+        """True if a command that is open to everybody is used the way only
+        managers may use it («!گزارش روشن», «!قوانین متن…»)."""
+        if cmd.name == "report":
+            return bool(cmd.args) and parse_switch(cmd.args[0]) is not None
+        if cmd.name == "rules":
+            return bool(cmd.rest.strip())
+        return True
+
+    async def _manager_level(self, event, sender: Optional[int]) -> Optional[str]:
+        """'owner' | 'admin' | 'creator' (the group's real creator) | None."""
+        level = self._level(sender)
+        if level is not None:
+            return level
+        if sender is None or sender <= 0:
+            return None
+        if not self._allow(("lookup", event.chat_id), 2):
+            return None
+        perm = await self._perm(event.chat_id, sender)
+        if perm and perm[1]:
+            return "creator"
+        return None
+
     async def _group_command(self, event, cmd: Command, sender: Optional[int]) -> bool:
         """Answer a command typed in a group. Returns True if it came from
         someone who may give it, False if it should be treated like any message."""
         chat_id = event.chat_id
-        level = self._level(sender)
+        if cmd.name in PUBLIC_COMMANDS and not self._management_form(cmd):
+            if cmd.name == "rules":
+                await self._public_rules(event, sender)
+            else:
+                await self._public_report(event, sender)
+            return self._level(sender) is not None   # members' commands still go through the rules
+        level = await self._manager_level(event, sender)
+        if cmd.name == "on" and level in (None, "creator") and not event.out:
+            self._note_activation_attempt(event, sender, level)     # the owner hears about it
         if level is None:
-            if sender is None or sender <= 0:
-                return False
-            if not self._allow(("lookup", chat_id), 2):
-                return False
-            perm = await self._perm(chat_id, sender)
-            if not (perm and perm[1]):
-                return False  # not the group's real owner: stay silent
-            level = "creator"
+            return False
 
         if cmd.name == "help":
-            text = texts.HELP_GROUP
+            text = (texts.help_topic(cmd.args[0]) if cmd.args else None) or texts.HELP_GROUP
+        elif cmd.name in OWNER_ONLY_GROUP:
+            if level != "owner":
+                text = "این دستور فقط برای مالک ربات است."
+            else:
+                text = await self._run_owner_handler(event, cmd)
         elif cmd.name in ("on", "off"):
             if level == "creator":
                 text = "فعال/غیرفعال کردن ربات فقط با مالک ربات یا ادمین‌های ربات است."
             elif cmd.name == "on":
                 text = await self._g_on(event, cmd, sender)
             else:
-                text = self._g_off(chat_id)
+                text = await self._g_off(chat_id)
         elif cmd.name == "status":
             text = await self._status_text(chat_id)
-        else:
+        elif cmd.name in ("gban", "ungban") and level == "creator":
+            text = "این دستور فقط برای مالک ربات و ادمین‌های ربات است."
+        elif cmd.name in SWITCH_COMMANDS or cmd.name == "report":
             text = await self._g_feature(event, cmd, level)
-        await self._reply(event, text)
+        else:
+            handler = self._group_handlers.get(cmd.name)
+            text = await handler(event, cmd, sender, level) if handler else None
+        if text:
+            await self._reply(event, text)
         return True
+
+    def _note_activation_attempt(self, event, sender: Optional[int], level: Optional[str]) -> None:
+        """Somebody who may not activate the bot typed «!فعال 30». The bot stays silent in the group,
+        but tells the owner once (per person and per group), so that he can make that person a bot admin."""
+        if sender is None or sender <= 0 or sender in SERVICE_SENDERS:
+            return
+        if not self._allow(("attempt", event.chat_id, sender), 6 * 3600):
+            return
+        if not self._allow(("attempt-any",), 30):          # never more than a few such messages
+            return
+        self._spawn(self._tell_attempt(event, sender, level))
+
+    async def _tell_attempt(self, event, sender: int, level: Optional[str]) -> None:
+        who = ""
+        try:
+            who = self._label(await event.get_sender())
+        except Exception:
+            pass
+        title = await self._chat_title(event)
+        role = " (سازندهٔ گروه)" if level == "creator" else ""
+        await self.notify_owner(
+            f"ℹ️ {who or sender} ({sender}){role} در گروه «{title}» «!فعال» را نوشت، ولی ادمین ربات نیست "
+            "و ربات در گروه جوابی نداد.\n"
+            "اگر می‌خواهی او بتواند ربات را فعال کند: در همان گروه روی پیامش ریپلای کن و بنویس !ادمین\n"
+            f"(یا در پیوی: /addadmin {sender})")
 
     async def _chat_title(self, event) -> str:
         try:
@@ -517,14 +598,19 @@ class GroupGuard:
         self.state.activate(event.chat_id, title, days, sender, self.cfg.default_features)
         return "✅ ربات در این گروه فعال شد.\n" + self._active_line(event.chat_id) + await self._rights_hint(event.chat_id)
 
-    def _g_off(self, chat_id: int) -> str:
-        if self.state.deactivate(chat_id):
-            return "⛔️ فعالیت ربات در این گروه متوقف شد."
-        return "ربات در این گروه از قبل غیرفعال بود."
+    async def _g_off(self, chat_id: int) -> str:
+        if not self.state.deactivate(chat_id):
+            return "ربات در این گروه از قبل غیرفعال بود."
+        text = "⛔️ فعالیت ربات در این گروه متوقف شد."
+        if (self.state.group(chat_id) or {}).get("lock"):
+            ok, _err = await self._unlock_group(chat_id)       # never leave a group locked behind us
+            text += "\n🔓 قفل گروه هم برداشته شد." if ok else \
+                "\n⚠️ گروه قفل بود و نتوانستم قفل را بردارم؛ دسترسی «ارسال پیام» اعضا را خودت روشن کن."
+        return text
 
     async def _g_feature(self, event, cmd: Command, level: str) -> str:
         chat_id = event.chat_id
-        feat = {"links": "links", "flood": "flood", "service": "service"}[cmd.name]
+        feat = "reports" if cmd.name == "report" else cmd.name
         label = texts.FEATURE_LABELS[feat]
         word = texts.FEATURE_COMMANDS[feat]
         active = self.state.is_active(chat_id)
@@ -532,12 +618,35 @@ class GroupGuard:
             return "⛔️ ربات در این گروه فعال نیست. برای فعال‌سازی با مالک ربات هماهنگ کنید."
         g = self.state.group(chat_id)
         current = bool(g and g[feat])
-        sw = parse_switch(cmd.args[0]) if cmd.args else None
+        arg = cmd.args[0] if cmd.args else None
+
+        if feat == "joinreq" and arg in ("خودکار", "auto", "دستی", "manual"):
+            auto = arg in ("خودکار", "auto")
+            title = await self._chat_title(event)
+            self.state.set_value(chat_id, "joinreq_auto", auto, title)
+            if auto:
+                self.state.set_feature(chat_id, "joinreq", True, title)
+            self._jr_seen.clear()
+            text = ("✅ درخواست‌های عضویتِ سالم خودکار تأیید می‌شوند (مشکوک‌ها رد می‌شوند)." if auto
+                    else "✅ درخواست‌ها فقط بررسی می‌شوند: مشکوک‌ها رد می‌شوند و بقیه برای تأیید خودِ شما می‌مانند.")
+            return text + (await self._rights_hint(chat_id) if active else "")
+
+        sw = parse_switch(arg)
         if sw is None:
             state_txt = "✅ روشن" if current else "⛔️ خاموش"
-            return f"{label}: {state_txt}\nبرای تغییر: !{word} روشن  یا  !{word} خاموش"
+            extra = ""
+            if feat == "joinreq":
+                extra = ("\nتأیید خودکار افراد سالم: " + ("✅" if g and g.get("joinreq_auto") else "⛔️")
+                         + "  (تغییر: !درخواست خودکار | !درخواست دستی)")
+            return f"{label}: {state_txt}{extra}\nبرای تغییر: !{word} روشن  یا  !{word} خاموش"
         self.state.set_feature(chat_id, feat, sw, await self._chat_title(event))
+        if feat in ("joinreq", "cas"):
+            self._jr_seen.clear()
         text = f"{'✅' if sw else '⛔️'} {label} {'روشن' if sw else 'خاموش'} شد."
+        if sw and feat == "cas" and not self.cfg.cas_api_key:
+            text += "\n⚠️ CAS_API_KEY تنظیم نشده؛ تا آن را در تنظیمات سرور نگذاری، این بررسی کاری نمی‌کند."
+        if sw and feat == "dry":
+            text += "\nℹ️ تا وقتی این حالت روشن است، ربات هیچ پیامی را حذف/کسی را محدود نمی‌کند و فقط می‌گوید چه کار می‌کرد."
         if not active:
             text += "\nℹ️ ربات هنوز در این گروه فعال نیست؛ بعد از «!فعال 30» اعمال می‌شود."
         elif sw:
@@ -555,11 +664,44 @@ class GroupGuard:
             return "• فعالیت: ⛔️ غیرفعال (مدت فعالیت تمام شده)"
         return "• فعالیت: ⛔️ غیرفعال"
 
+    def _stats_line(self, chat_id: int) -> str:
+        parts = []
+        for (cid, key), n in sorted(self.stats.items(), key=lambda kv: -kv[1]):
+            if cid != chat_id:
+                continue
+            if key.startswith("member_"):
+                name = texts.WHY_MEMBER.get(key[7:], key)
+            elif key.startswith("request_"):
+                name = "درخواست ردشده: " + texts.WHY_MEMBER.get(key[8:], key)
+            else:
+                name = texts.WHY.get(key, key)
+            parts.append(f"{name} ({n})")
+        return ("• اقدام‌های خودکار از آخرین راه‌اندازی: " + "، ".join(parts[:8])) if parts else ""
+
     async def _status_text(self, chat_id: int) -> str:
         g = self.state.group(chat_id) or {}
         lines = ["📊 وضعیت ربات در این گروه", self._active_line(chat_id)]
         for f in FEATURES:
             lines.append(f"• {texts.FEATURE_LABELS[f]}: {'✅ روشن' if g.get(f) else '⛔️ خاموش'}")
+        if g.get("joinreq"):
+            lines.append("   ↳ تأیید خودکار درخواستِ افراد سالم: " + ("✅ بله" if g.get("joinreq_auto") else "⛔️ نه (دستی)"))
+        lock = g.get("lock")
+        if lock:
+            until = lock.get("until")
+            lines.append("• قفل گروه: 🔒 قفل است" + (f" — تا {texts.fmt_until(until)}" if until else " — تا «!باز»"))
+        else:
+            lines.append("• قفل گروه: 🔓 باز")
+        slow = g.get("slow") or 0
+        lines.append(f"• حالت آهسته: {f'{slow} ثانیه' if slow else 'خاموش'}")
+        anti = {True: "✅ روشن", False: "⛔️ خاموش"}.get(g.get("antispam"), "نامشخص")
+        lines.append(f"• ضداسپم خودِ تلگرام: {anti}")
+        lines.append(
+            f"• معتمدها: {len(self.state.trusted(chat_id))} | نمونه‌های اسپم: {len(self.state.samples(chat_id))}"
+            f" | یادداشت‌ها: {len(self.state.notes(chat_id))}")
+        lines.append(f"• پیام خوشامد: {'✅' if g.get('welcome') else '⛔️'} | قوانین: {'✅' if g.get('rules') else '⛔️'}")
+        stats = self._stats_line(chat_id)
+        if stats:
+            lines.append(stats)
         r = await self._my_rights(chat_id)
         if r is not None:
             lines.append(
@@ -571,19 +713,32 @@ class GroupGuard:
 
     # ------------------------------------------------------------ owner commands
     async def _o_help(self, event, cmd) -> str:
+        if cmd.args:
+            topic = texts.help_topic(cmd.args[0])
+            if topic:
+                return topic
+            return "این موضوع را نمی‌شناسم؛ این‌ها را بنویس:\n\n" + texts.HELP_OWNER
         return texts.HELP_OWNER
 
     async def _o_status(self, event, cmd) -> str:
         s = self.state
         active = sum(1 for c in s.groups if s.is_active(c))
-        return (
-            "✅ ربات آنلاین است\n"
-            f"• گروه‌های فعال: {active} از {len(s.groups)}\n"
-            f"• ادمین‌های ربات: {len(s.admins)}\n"
-            f"• کانال‌های مبدأ: {len(s.sources)} | مقصد: {len(s.targets)}\n"
-            f"• ربات‌های مجاز: {len(s.bots)}\n"
-            f"• صف ارسال: {self.queue.qsize()}"
-        )
+        lines = ["✅ ربات آنلاین است"]
+        if s.paused:
+            lines.append("⏸ انتشار متوقف است (/resume)")
+        lines += [
+            f"• گروه‌های فعال: {active} از {len(s.groups)}",
+            f"• ادمین‌های ربات: {len(s.admins)}",
+            f"• کانال‌های مبدأ: {len(s.sources)} | مقصد: {len(s.targets)} | دسته‌ها: {len(s.categories())}",
+            f"• ربات‌های مجاز: {len(s.bots)}",
+            f"• تایمرهای هفتگی: {len(s.schedules)} (فعال: {sum(1 for r in s.schedules.values() if r.get('on', True))})"
+            " | منطقهٔ زمانی: " + (s.settings.get("tz") or self.cfg.timezone),
+            f"• صف ارسال: {self.queue.qsize()}",
+            f"• حالت انتشار: {self._copy_mode()} | جلوگیری از تکرار: "
+            f"{f'{self._dedup_hours()} ساعت' if self._dedup_hours() else 'خاموش'}",
+            f"• فهرست بن‌همه: {len(s.gbans)} نفر",
+        ]
+        return "\n".join(lines)
 
     async def _o_groups(self, event, cmd) -> str:
         s = self.state
@@ -599,13 +754,14 @@ class GroupGuard:
                     st = f"✅ {texts.fmt_remaining(g['until'] - time.time())} مانده"
             else:
                 st = "⛔️ غیرفعال"
-            flags = " ".join(f"{texts.FEATURE_COMMANDS[f]}{'✔' if g[f] else '✘'}" for f in FEATURES)
-            lines.append(f"{g.get('title') or '؟'} ({cid})\n   {st} | {flags}")
+            flags = [f"{texts.FEATURE_COMMANDS[f]}{'✔' if g[f] else '✘'}" for f in texts.CORE_FEATURES]
+            flags += [f"{texts.FEATURE_COMMANDS[f]}✔" for f in FEATURES if f not in texts.CORE_FEATURES and g.get(f)]
+            lines.append(f"{g.get('title') or '؟'} ({cid})\n   {st} | {' '.join(flags)}")
         if len(rows) > 60:
             lines.append(f"… و {len(rows) - 60} گروه دیگر")
         return "\n".join(lines)
 
-    # --- users (admins) / robots
+    # --- users (admins)
     async def _resolve_entity(self, token: str):
         """@username, t.me link or numeric id -> Telethon entity."""
         token = token.strip()
@@ -638,36 +794,128 @@ class GroupGuard:
             return "@" + username
         return (getattr(ent, "first_name", None) or getattr(ent, "title", None) or "").strip()
 
+    async def _best_label(self, uid: int, msg=None) -> str:
+        """@username or first name of a user, as far as it can be found out cheaply ('' if not)."""
+        try:
+            if msg is not None and hasattr(msg, "get_sender"):
+                return self._label(await msg.get_sender())
+            return self._label(await self.client.get_entity(uid))
+        except Exception:
+            return ""
+
     async def _pick_user(self, event, cmd: Command) -> Tuple[Optional[int], str]:
-        """User id from a numeric id, an @username, or a reply to a message
-        that was forwarded from that user."""
-        if not cmd.raw and event.is_reply:
-            r = await event.get_reply_message()
-            fid = getattr(getattr(r, "fwd_from", None), "from_id", None)
-            if isinstance(fid, types.PeerUser):
-                try:
-                    return fid.user_id, self._label(await self.client.get_entity(fid.user_id))
-                except Exception:
-                    return fid.user_id, ""
+        """Who a command is about: a numeric id or an @username typed in the command, else
+        - in a group: the author of the message that was replied to,
+        - in a private chat: the person a replied-to forwarded message (or contact card) came from.
+        -> (user id, label); (None, "") if the command names nobody.
+        Raises PickError (with a Persian explanation) if somebody was named but cannot be found."""
+        if cmd.raw:
+            tok = norm(cmd.raw[0])
+            if re.fullmatch(r"\d{3,}", tok):
+                return int(tok), ""
+            try:
+                ent = await self._resolve_entity(cmd.raw[0])
+            except Exception:
+                raise PickError("نتوانستم این کاربر را پیدا کنم (ربات فقط کسانی را می‌شناسد که قبلاً دیده یا یوزرنیمشان درست است).")
+            if not isinstance(ent, types.User):
+                raise PickError("این یک کاربر نیست.")
+            return ent.id, self._label(ent)
+        if not event.is_reply:
             return None, ""
-        if not cmd.raw:
+        r = await event.get_reply_message()
+        if r is None:
             return None, ""
-        tok = norm(cmd.raw[0])
-        if re.fullmatch(r"\d{3,}", tok):
-            return int(tok), ""
-        ent = await self._resolve_entity(cmd.raw[0])
-        if not isinstance(ent, types.User):
-            raise ValueError("این یک کاربر نیست")
-        return ent.id, self._label(ent)
+        if event.is_private:
+            fwd = getattr(r, "fwd_from", None)
+            fid = getattr(fwd, "from_id", None)
+            uid = fid.user_id if isinstance(fid, types.PeerUser) else None
+            media = getattr(r, "media", None)
+            if uid is None and type(media).__name__ == "MessageMediaContact":
+                uid = getattr(media, "user_id", None) or None
+            if uid is None:
+                if fwd is not None:
+                    raise PickError("این شخص در تنظیمات تلگرامش جلوی نمایش «فوروارد از» را گرفته و آیدی‌اش پیدا نمی‌شود.")
+                return None, ""
+            return uid, await self._best_label(uid)
+        uid = getattr(r, "sender_id", None)
+        if not isinstance(uid, int) or uid <= 0 or uid in SERVICE_SENDERS:
+            raise PickError("این پیام از طرف یک کاربر عادی نیست (کانال یا ادمینِ «ناشناس» است).")
+        return uid, await self._best_label(uid, r)
+
+    # --- bot admins: people who may type «!فعال 30» (only the owner appoints them)
+    def _admin_howto(self) -> str:
+        return ("ساده‌ترین راه: داخل گروه روی یکی از پیام‌های آن شخص ریپلای کن و بنویس: !ادمین\n"
+                "یا آیدی عددی‌اش را بده: /addadmin 123456789\n"
+                "راهنمای کامل: /help ادمین")
+
+    def _new_claim(self) -> str:
+        code = f"{secrets.randbelow(10 ** 6):06d}"
+        self._claim = (code, time.monotonic() + CLAIM_TTL)
+        self._claim_fails = []
+        return code
 
     async def _o_addadmin(self, event, cmd) -> str:
-        uid, label = await self._pick_user(event, cmd)
+        try:
+            uid, label = await self._pick_user(event, cmd)
+        except PickError as e:
+            return f"❌ {e}\n{self._admin_howto()}"
         if uid is None:
-            return "فرمت: /addadmin 123456789  (یا @username، یا ریپلای روی پیام کاربر)"
+            if not event.is_private:
+                return "روی پیامِ آن شخص ریپلای کن و فقط بنویس: !ادمین"
+            code = self._new_claim()
+            return (
+                "برای ساختن «ادمین ربات» یکی از این راه‌ها را برو:\n\n"
+                "۱) با کد (ساده): به آن شخص بگو داخل گروه (یا در پیوی همین اکانت) بنویسد:\n"
+                f"!پذیرش {code}\n"
+                "این کد ۳۰ دقیقه اعتبار دارد و فقط یک‌بار کار می‌کند؛ آن را فقط به همان شخص بده.\n\n"
+                "۲) با ریپلای: داخل گروه روی یکی از پیام‌های او ریپلای کن و بنویس: !ادمین\n\n"
+                "۳) با آیدی: /addadmin 123456789   یا   /addadmin @username\n\n"
+                "راهنمای کامل: /help ادمین")
         if uid == self.cfg.owner_id:
             return "مالک ربات خودش دسترسی کامل دارد."
+        if self.me is not None and uid == self.me.id:
+            return "این خودِ اکانت ربات است؛ لازم نیست ادمین شود."
         new = self.state.add_admin(uid, label)
-        return f"✅ ادمین ربات {'اضافه شد' if new else 'از قبل بود'}: {label or uid} ({uid})"
+        return (f"✅ {label or uid} ({uid}) {'ادمین ربات شد' if new else 'از قبل ادمین ربات بود'}.\n"
+                "حالا او داخل گروه‌هایی که اکانت ربات عضوشان است می‌تواند بنویسد: !فعال 30")
+
+    async def _claim_code(self, event, cmd: Command, sender: Optional[int]) -> bool:
+        """Somebody types «!پذیرش 123456». With the code the owner handed out (valid 30 minutes,
+        one use) he becomes a bot admin. True = it worked."""
+        now = time.monotonic()
+        claim = self._claim
+        if claim is None or sender is None or sender <= 0 or sender in SERVICE_SENDERS:
+            return False                                  # no code was handed out: an ordinary message
+        if now > claim[1]:
+            self._claim = None
+            return False
+        if self._level(sender) is not None or now < self._claim_lock_until:
+            return False
+        given = cmd.args[0] if cmd.args else ""
+        if not hmac.compare_digest(given.encode("utf-8"), claim[0].encode("utf-8")):
+            self._claim_fails = [t for t in self._claim_fails if now - t < CLAIM_FAIL_WINDOW] + [now]
+            if len(self._claim_fails) >= CLAIM_MAX_FAILS:       # somebody is guessing
+                self._claim = None
+                self._claim_fails = []
+                self._claim_lock_until = now + CLAIM_FAIL_WINDOW
+                self._spawn(self.notify_owner(
+                    "⚠️ چند بار کدِ اشتباه برای «ادمین شدن» فرستاده شد؛ کد باطل شد و تا ۱۰ دقیقه کدی پذیرفته نمی‌شود. "
+                    "اگر لازم است، بعداً دوباره /addadmin بزن."))
+            elif self._allow(("claim-fail", sender), 20):
+                await self._reply(event, "❌ کد درست نیست یا منقضی شده. از مالک ربات یک کد تازه بگیر.")
+            return False
+        self._claim = None
+        self._claim_fails = []
+        label = ""
+        try:
+            label = self._label(await event.get_sender())
+        except Exception:
+            pass
+        self.state.add_admin(sender, label)
+        await self._reply(event, "✅ تو حالا ادمین ربات هستی.\n"
+                                 "داخل هر گروهی که اکانت ربات عضوش است بنویس: !فعال 30   (برای همیشه: !فعال دائم)")
+        self._spawn(self.notify_owner(f"✅ {label or sender} ({sender}) با کدِ شما ادمین ربات شد."))
+        return True
 
     async def _o_rmadmin(self, event, cmd) -> str:
         tok = cmd.raw[0].lstrip("@").lower() if cmd.raw else ""
@@ -677,201 +925,17 @@ class GroupGuard:
                 if label.lstrip("@").lower() == tok:
                     uid = k
         if uid is None:
-            uid, _ = await self._pick_user(event, cmd)
+            try:
+                uid, _ = await self._pick_user(event, cmd)
+            except PickError as e:
+                return f"❌ {e}\nآیدی عددی‌اش را بنویس: /rmadmin 123456789  (فهرست: /admins)"
         if uid is None:
-            return "فرمت: /rmadmin 123456789  (یا @username، یا ریپلای)"
+            return ("فرمت: /rmadmin 123456789  (یا @username)\n"
+                    "داخل گروه: روی پیام او ریپلای کن و بنویس !حذف‌ادمین")
         return "✅ ادمین حذف شد." if self.state.remove_admin(uid) else "این کاربر ادمین ربات نبود."
 
     async def _o_admins(self, event, cmd) -> str:
         if not self.state.admins:
-            return "هنوز ادمینی برای ربات ثبت نشده. /addadmin"
-        return "ادمین‌های ربات:\n" + "\n".join(f"• {lbl or '-'} ({uid})" for uid, lbl in self.state.admins.items())
-
-    async def _o_addbot(self, event, cmd) -> str:
-        if not cmd.raw:
-            return "فرمت: /addbot @username_of_bot"
-        try:
-            ent = await self._resolve_entity(cmd.raw[0])
-        except Exception as e:
-            return f"❌ پیدا نشد ({e})."
-        if not (isinstance(ent, types.User) and ent.bot):
-            return "❌ این یوزر یک ربات نیست."
-        new = self.state.add_bot(ent.id, self._label(ent))
-        return (
-            f"✅ ربات مجاز {'اضافه شد' if new else 'از قبل بود'}: {self._label(ent)} ({ent.id})\n"
-            "ℹ️ از همین اکانت یک‌بار روی آن ربات Start بزن، وگرنه ربات نمی‌تواند به این اکانت پیام بدهد."
-        )
-
-    async def _o_rmbot(self, event, cmd) -> str:
-        if not cmd.raw:
-            return "فرمت: /rmbot @username_of_bot"
-        tok = cmd.raw[0].lstrip("@").lower()
-        uid = None
-        if re.fullmatch(r"\d+", norm(tok)):
-            uid = int(norm(tok))
-        else:
-            for k, label in self.state.bots.items():
-                if label.lstrip("@").lower() == tok:
-                    uid = k
-        if uid is None:
-            return "این ربات در فهرست نیست. /bots"
-        return "✅ ربات حذف شد." if self.state.remove_bot(uid) else "این ربات در فهرست نیست."
-
-    async def _o_bots(self, event, cmd) -> str:
-        if not self.state.bots:
-            return "هنوز رباتی مجاز نشده. /addbot @bot"
-        return "ربات‌های مجاز:\n" + "\n".join(f"• {lbl or '-'} ({uid})" for uid, lbl in self.state.bots.items())
-
-    # --- channels
-    @staticmethod
-    def _chan_label(cid: int, info: dict) -> str:
-        who = "@" + info["username"] if info.get("username") else str(cid)
-        return f"{info.get('title') or '؟'} ({who})"
-
-    def _find_channel(self, store: Dict[int, dict], token: str) -> Optional[int]:
-        t = re.sub(r"^(?:https?://)?(?:t|telegram)\.me/", "", token.strip(), flags=re.I).lstrip("@").lower()
-        if re.fullmatch(r"-?\d+", norm(t)):
-            n = int(norm(t))
-            for cand in (n, int("-100" + str(n)) if n > 0 else n):
-                if cand in store:
-                    return cand
-        for cid, info in store.items():
-            if (info.get("username") or "").lower() == t:
-                return cid
-        return None
-
-    async def _channel_from_forward(self, event):
-        """The channel a replied-to forwarded post came from, or None."""
-        if not event.is_reply:
-            return None
-        r = await event.get_reply_message()
-        fid = getattr(getattr(r, "fwd_from", None), "from_id", None)
-        if isinstance(fid, types.PeerChannel):
-            return await self._resolve_entity(str(utils.get_peer_id(fid)))
-        return None
-
-    async def _o_chan_add(self, event, cmd: Command, kind: str) -> str:
-        if not cmd.raw and not event.is_reply:
-            return (f"فرمت: /{cmd.name} @channel  (یا لینک t.me/... یا آیدی عددی)\n"
-                    "برای کانال خصوصی: یک پیام از آن کانال را برای من فوروارد کن، روی آن ریپلای کن و "
-                    f"فقط /{cmd.name} بنویس.")
-        try:
-            ent = await (self._resolve_entity(cmd.raw[0]) if cmd.raw else self._channel_from_forward(event))
-        except Exception as e:
-            return ("❌ کانال پیدا نشد (" + str(e) + ").\nمطمئن شو اکانت ربات عضو آن کانال است، "
-                    "یا به‌جای @username آیدی عددی (مثل -1001234567890) بفرست.")
-        if ent is None:
-            return "❌ روی یک پیامِ فوروارد‌شده از یک کانال ریپلای کن، یا @username / آیدی کانال را بنویس."
-        if not (isinstance(ent, types.Channel) and getattr(ent, "broadcast", False)):
-            return "❌ این یک «کانال» نیست (گروه یا کاربر است)."
-        cid = utils.get_peer_id(ent)
-        info = {"title": ent.title, "username": ent.username, "hash": ent.access_hash}
-        res = (self.state.add_source if kind == "src" else self.state.add_target)(cid, info)
-        label = self._chan_label(cid, info)
-        if res == "conflict":
-            return "❌ این کانال در فهرست دیگر (مبدأ/مقصد) است؛ یک کانال نمی‌تواند هم مبدأ باشد هم مقصد."
-        role = "مبدأ" if kind == "src" else "مقصد"
-        text = f"✅ کانال {role} {'قبلاً ثبت شده بود' if res == 'exists' else 'اضافه شد'}: {label}"
-        if kind == "dst":
-            try:
-                p = await self.client.get_permissions(cid, self.me.id)
-            except Exception:
-                p = None
-            if p is None or not p.is_admin or getattr(p, "post_messages", True) is False:
-                text += "\n⚠️ من در این کانال ادمین با دسترسی «ارسال پیام» نیستم؛ بدون آن نمی‌توانم در آن منتشر کنم."
-        else:
-            text += "\nℹ️ اکانت ربات باید عضو این کانال باشد تا پیام‌هایش را ببیند."
-        return text
-
-    async def _o_chan_rm(self, event, cmd: Command, kind: str) -> str:
-        if not cmd.raw:
-            return f"فرمت: /{cmd.name} @channel  (یا آیدی عددی)"
-        store = self.state.sources if kind == "src" else self.state.targets
-        cid = self._find_channel(store, cmd.raw[0])
-        if cid is None:
-            return "این کانال در فهرست نیست."
-        label = self._chan_label(cid, store[cid])
-        (self.state.remove_source if kind == "src" else self.state.remove_target)(cid)
-        return f"✅ حذف شد: {label}"
-
-    async def _o_chan_list(self, event, cmd: Command, kind: str) -> str:
-        store = self.state.sources if kind == "src" else self.state.targets
-        role = "مبدأ (فوروارد از آن‌ها)" if kind == "src" else "مقصد (فوروارد/انتشار در آن‌ها)"
-        if not store:
-            return f"هنوز کانال {role} تعریف نشده.\n/add{'src' if kind == 'src' else 'dst'} @channel"
-        return f"کانال‌های {role}:\n" + "\n".join(f"• {self._chan_label(c, i)}" for c, i in store.items())
-
-    # ============================================================ forward queue
-    def _enqueue(self, kind: str, chat_id: int, msgs: list) -> None:
-        if not msgs:
-            return
-        key = (chat_id, msgs[0].id)
-        if key in self._seen_set:
-            return  # already queued (duplicate delivery)
-        if len(self._seen) == self._seen.maxlen:
-            self._seen_set.discard(self._seen[0])
-        self._seen.append(key)
-        self._seen_set.add(key)
-        if self.queue.qsize() >= 500:
-            log.warning("forward queue is full, dropping a message")
-            return
-        self.queue.put_nowait((kind, chat_id, msgs))
-
-    async def _worker(self) -> None:
-        while True:
-            kind, chat_id, msgs = await self.queue.get()
-            try:
-                await self._deliver(kind, chat_id, msgs)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("delivery failed")
-            finally:
-                self.queue.task_done()
-
-    async def _deliver(self, kind: str, chat_id: int, msgs: list) -> None:
-        targets = dict(self.state.targets)
-        if not targets:
-            if self._allow(("no-targets",), 3600):
-                await self.notify_owner("⚠️ پیامی آمد که باید منتشر شود، ولی هیچ کانال مقصدی تعریف نشده. /adddst @channel")
-            return
-        # "publish" = post the bot's text as ours (no 'forwarded from' header)
-        hide = True if kind == "publish" else self.cfg.hide_source
-        failures = []
-        for cid, info in targets.items():
-            if cid == chat_id:
-                continue
-            peer = await self._peer_for(cid, info)
-            if peer is None:
-                failures.append(f"{self._chan_label(cid, info)}: کانال پیدا نشد")
-                continue
-            try:
-                await self._forward(peer, msgs, hide)
-            except Exception as e:
-                log.warning("forward to %s failed: %s", cid, type(e).__name__)
-                failures.append(f"{self._chan_label(cid, info)}: {type(e).__name__}")
-        if failures and self._allow(("fwd-fail", kind), 600):
-            await self.notify_owner("⚠️ ارسال به بعضی کانال‌ها انجام نشد:\n" + "\n".join(failures)
-                                    + "\n(ادمین بودن اکانت ربات و دسترسی «ارسال پیام» را بررسی کن.)")
-
-    async def _peer_for(self, cid: int, info: dict):
-        try:
-            return await self.client.get_input_entity(cid)
-        except Exception:
-            h = info.get("hash")
-            if h:
-                real_id, _ = utils.resolve_id(cid)
-                return types.InputPeerChannel(real_id, h)
-            return None
-
-    async def _forward(self, peer, msgs: list, hide: bool) -> None:
-        kwargs = {"drop_author": True} if hide else {}
-        for attempt in (1, 2):
-            try:
-                await self.client.forward_messages(peer, msgs, **kwargs)
-                return
-            except Exception as e:
-                if type(e).__name__ == "FloodWaitError" and attempt == 1:
-                    await asyncio.sleep(int(getattr(e, "seconds", 30)) + 1)
-                    continue
-                raise
+            return "هنوز ادمینی برای ربات ثبت نشده.\nساختن: /addadmin   (راهنما: /help ادمین)"
+        return ("ادمین‌های ربات (این‌ها می‌توانند !فعال 30 بزنند):\n"
+                + "\n".join(f"• {lbl or '-'} ({uid})" for uid, lbl in self.state.admins.items()))
