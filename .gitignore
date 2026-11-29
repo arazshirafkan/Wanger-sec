@@ -1,0 +1,20 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Telegram sessions and state
+*.session
+*.session-journal
+session.txt
+state.json
+state.json.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local session generator
+make_session.py
