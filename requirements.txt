@@ -1,2 +1,2 @@
-telethon>=1.43,<2
-python-socks[asyncio]>=2,<4
+# Root-level requirements for Render's existing Build Command.
+-r groupguard/requirements.txt

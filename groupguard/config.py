@@ -5,13 +5,18 @@ import os
 from dataclasses import dataclass
 from typing import FrozenSet, Tuple
 
+from spam import SCRIPT_NAMES
+from state import FEATURES
+from weekly import resolve_tz
+
 
 class ConfigError(Exception):
     pass
 
 
 AD_RULE_NAMES = {"url", "mention", "forward"}
-FEATURE_NAMES = {"links", "flood", "service"}
+FEATURE_NAMES = set(FEATURES)
+COPY_MODES = ("forward", "copy")
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -81,6 +86,24 @@ class Config:
     default_features: Tuple[str, ...]
     hide_source: bool
     log_level: str
+    # ---- added in version 2 (all have a default, so older code keeps working)
+    cas_api_key: str = ""                  # CAS_API_KEY; without it the CAS check is unavailable
+    cas_timeout: int = 6
+    max_emoji: int = 15                    # "signals": more than this many emoji in one message
+    max_mentions: int = 3                  # ... more than this many @mentions
+    max_links: int = 2                     # ... more than this many links
+    spaced_run: int = 5                    # ... this many one-letter words in a row
+    newbie_minutes: int = 10               # a new member may not post a bare photo/file for this long
+    similarity: int = 65                   # percent; a message this similar to a marked spam is removed
+    max_samples: int = 200                 # marked spam texts kept per group
+    banned_scripts: FrozenSet[str] = frozenset({"cyrillic", "cjk"})
+    alphabet_min: int = 3                  # letters of a banned alphabet that make a message "foreign"
+    report_threshold: int = 3              # members who must report a message before it is removed
+    welcome_ttl: int = 60                  # seconds a welcome message stays
+    dedup_hours: int = 24                  # same post is not sent twice to a channel within this time (0 = off)
+    copy_mode: str = "forward"             # "forward" or "copy" (copy = no "forwarded from")
+    joinreq_poll: int = 120                # seconds between looks at pending join requests (0 = off)
+    timezone: str = "Asia/Tehran"          # clock of the weekly timer posts (changeable with /tz)
 
 
 def load_config() -> Config:
@@ -94,6 +117,17 @@ def load_config() -> Config:
     backend = (_get("STATE_BACKEND", "telegram") or "").lower()
     if backend not in ("telegram", "file"):
         raise ConfigError("STATE_BACKEND باید telegram یا file باشد.")
+    copy_mode = (_get("COPY_MODE", "forward") or "forward").lower()
+    if copy_mode not in COPY_MODES:
+        raise ConfigError("COPY_MODE باید forward یا copy باشد.")
+    tz_raw = _get("TIMEZONE", "Asia/Tehran") or "Asia/Tehran"
+    got = resolve_tz(tz_raw)
+    if got is None:
+        raise ConfigError(f"مقدار TIMEZONE شناخته نشد: {tz_raw!r} (مثال: Asia/Tehran یا Europe/Rome یا +3:30).")
+    tz_name = got[1]
+    similarity = _int("SIMILARITY", default=65, minimum=30)
+    if similarity > 100:
+        raise ConfigError("مقدار SIMILARITY باید بین ۳۰ و ۱۰۰ باشد.")
     return Config(
         api_id=_int("API_ID", minimum=1),
         api_hash=api_hash,
@@ -113,4 +147,21 @@ def load_config() -> Config:
         default_features=tuple(sorted(_names("DEFAULT_FEATURES", FEATURE_NAMES, ""))),
         hide_source=(_get("FORWARD_HIDE_SOURCE", "0") or "0").lower() in ("1", "true", "yes"),
         log_level=(_get("LOG_LEVEL", "INFO") or "INFO").upper(),
+        cas_api_key=_get("CAS_API_KEY", "") or "",
+        cas_timeout=_int("CAS_TIMEOUT", default=6, minimum=1),
+        max_emoji=_int("MAX_EMOJI", default=15),
+        max_mentions=_int("MAX_MENTIONS", default=3),
+        max_links=_int("MAX_LINKS", default=2),
+        spaced_run=_int("SPACED_RUN", default=5),
+        newbie_minutes=_int("NEWBIE_MINUTES", default=10),
+        similarity=similarity,
+        max_samples=_int("MAX_SAMPLES", default=200, minimum=10),
+        banned_scripts=_names("BANNED_SCRIPTS", set(SCRIPT_NAMES), "cyrillic,cjk"),
+        alphabet_min=_int("ALPHABET_MIN", default=3, minimum=1),
+        report_threshold=_int("REPORT_THRESHOLD", default=3, minimum=2),
+        welcome_ttl=_int("WELCOME_TTL", default=60, minimum=5),
+        dedup_hours=_int("DEDUP_HOURS", default=24),
+        copy_mode=copy_mode,
+        joinreq_poll=_int("JOINREQ_POLL", default=120),
+        timezone=tz_name,
     )

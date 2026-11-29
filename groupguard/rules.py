@@ -6,10 +6,7 @@ import time
 from collections import deque
 from typing import Callable, Deque, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
-_TLDS = (
-    "com|net|org|info|biz|io|ir|xyz|top|club|site|online|shop|store|link|live|app|"
-    "dev|tv|cc|ru|vip|fun|icu|cloud|tech|page|click|space|website|mobi|win|bet"
-)
+from textnorm import TLDS as _TLDS, deobfuscate
 
 URL_RE = re.compile(
     r"(?:https?://|ftp://|tg://|www\.)\S+"
@@ -33,12 +30,17 @@ def detect_ad(
     rules: FrozenSet[str] = frozenset({"url", "mention", "forward"}),
 ) -> Optional[str]:
     """Return why the message looks like a link/ad ('url', 'mention',
-    'forward') or None if it looks fine."""
+    'forward') or None if it looks fine.
+
+    The text is also looked at in its "plain" form (invisible characters
+    removed, "t . me / abc" and "example dot com" turned back into links), so
+    the usual tricks do not get a link past the filter."""
     names = set(entity_names)
     text = text or ""
-    if "url" in rules and (names & LINK_ENTITIES or URL_RE.search(text)):
+    plain = deobfuscate(text) if ("url" in rules or "mention" in rules) else ""
+    if "url" in rules and (names & LINK_ENTITIES or URL_RE.search(text) or URL_RE.search(plain)):
         return "url"
-    if "mention" in rules and (names & MENTION_ENTITIES or MENTION_RE.search(text)):
+    if "mention" in rules and (names & MENTION_ENTITIES or MENTION_RE.search(text) or MENTION_RE.search(plain)):
         return "mention"
     if "forward" in rules and forwarded_from_channel:
         return "forward"
