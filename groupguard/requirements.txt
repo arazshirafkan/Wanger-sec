@@ -1,0 +1,2 @@
+telethon>=1.43,<2
+tzdata>=2024.1
