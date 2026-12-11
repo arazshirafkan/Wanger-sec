@@ -2,7 +2,7 @@ name: GroupGuard CI
 
 on:
   push:
-    branches: [main, v4-update]
+    branches: [main, v4-update, version-6-update, v6-deploy-prep]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -27,6 +27,6 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile application
-        run: python -m compileall -q groupguard main.py
-      - name: Run unit tests
-        run: python -m unittest discover -s groupguard/tests -v
+        run: python -m compileall -q groupguard-v6 main.py
+      - name: Run full test suite
+        run: python groupguard-v6/run_tests.py

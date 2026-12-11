@@ -1,2 +1,2 @@
 # Root-level requirements for Render's existing Build Command.
--r groupguard/requirements.txt
+-r groupguard-v6/requirements.txt

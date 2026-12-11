@@ -9,12 +9,15 @@
 session.txt
 state.json
 state.json.tmp
+groupguard_state.json
+*.tmp
 
 # Python
 __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
 
 # Local session generator
 make_session.py
