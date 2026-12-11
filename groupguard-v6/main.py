@@ -40,8 +40,11 @@ async def _load_state(store, stop, State, is_session_dead):
             log.info("state loaded: %d groups, %d admins", len(state.groups), len(state.admins))
             return state
         except Exception as e:
-            log.error("the saved state is unreadable (%s) - starting empty", e)
-            return State()
+            # Never replace an unreadable saved state with an empty one: the
+            # next autosave would destroy the owner's existing configuration.
+            raise RuntimeError(
+                "the saved state is unreadable; refusing to start with an empty state"
+            ) from e
     return None
 
 
@@ -91,7 +94,15 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
     try:
         state = await _load_state(store, stop, State, is_session_dead)
     except Exception as e:
-        dead(e)
+        if is_session_dead(e):
+            dead(e)
+        else:
+            log.exception("could not load the saved state; refusing to start")
+            health.set("state_invalid", type(e).__name__)
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
         await stop.wait()
         return
     if state is None:
