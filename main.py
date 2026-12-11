@@ -1,7 +1,7 @@
 """Compatibility entry point for Render and local root-level deployments.
 
-The application itself lives in groupguard/. Keeping this wrapper lets the
-existing Render Start Command (python main.py) continue to work.
+The active application lives in groupguard-v6/. Keeping this wrapper at the
+repository root preserves Render's existing Start Command: python main.py.
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-PROJECT_DIR = Path(__file__).resolve().parent / "groupguard"
+PROJECT_DIR = Path(__file__).resolve().parent / "groupguard-v6"
 sys.path.insert(0, str(PROJECT_DIR))
 
 from main import amain  # noqa: E402
