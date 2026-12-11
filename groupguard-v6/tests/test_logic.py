@@ -255,6 +255,41 @@ class StateTests(unittest.TestCase):
         self.assertTrue(again.feature_on(-100, "flood"))
         self.assertEqual(again.group(-100)["title"], "گروه من")
 
+    def test_legacy_v2_state_migrates_without_losing_existing_configuration(self):
+        legacy = {
+            "v": 2,
+            "admins": {"123": "owner"},
+            "bots": {"456": "@helper"},
+            "bot_opts": {},
+            "sources": {"-1001": {"title": "Source", "username": "source", "hash": 11,
+                                  "cats": ["news"]}},
+            "targets": {"-1002": {"title": "Target", "username": "target", "hash": 22,
+                                  "cats": ["news"]}},
+            "groups": {"-10": {"title": "Legacy group", "active": True, "links": True}},
+            "gbans": {"789": {"by": 123, "at": 1, "note": "legacy"}},
+            "settings": {"paused": True, "dedup_hours": 24, "copy_mode": "copy"},
+            "rewrites": [["old", "new"]],
+            "strips": ["signature"],
+            "schedules": {"77": {"chat_id": -1002}},
+        }
+
+        migrated = state_mod.State(legacy)
+
+        self.assertEqual(migrated.admins, {123: "owner"})
+        self.assertEqual(migrated.bots, {456: "@helper"})
+        self.assertEqual(migrated.sources[-1001]["cats"], ["news"])
+        self.assertEqual(migrated.targets[-1002]["cats"], ["news"])
+        self.assertTrue(migrated.groups[-10]["links"])
+        self.assertFalse(migrated.groups[-10]["gadmins"])
+        self.assertEqual(migrated.gbans[789]["note"], "legacy")
+        self.assertEqual(migrated.settings, legacy["settings"])
+        self.assertEqual(migrated.rewrites, [["old", "new"]])
+        self.assertEqual(migrated.strips, ["signature"])
+        self.assertEqual(migrated.schedules[77]["chat_id"], -1002)
+        self.assertEqual(migrated.skips, [])
+        self.assertEqual(migrated.fills, {})
+        self.assertEqual(migrated.to_dict()["v"], state_mod.SCHEMA_VERSION)
+
     def test_empty_and_partial_data(self):
         s = state_mod.State.from_json("{}")
         self.assertEqual((s.admins, s.groups), ({}, {}))
