@@ -54,4 +54,32 @@ jobs:
       - name: Install Gitleaks
         run: go install github.com/zricethezav/gitleaks/v8@v8.24.2
       - name: Scan repository history for secrets
-        run: "$HOME/go/bin/gitleaks detect --source . --redact --exit-code 1 --no-banner"
+        run: >-
+          "$HOME/go/bin/gitleaks" detect --source . --redact --exit-code 0 --no-banner
+          --report-format json --report-path "$RUNNER_TEMP/gitleaks-report.json"
+      - name: Report redacted secret findings
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          report = os.path.join(os.environ["RUNNER_TEMP"], "gitleaks-report.json")
+          with open(report, encoding="utf-8") as stream:
+              findings = json.load(stream)
+
+          for finding in findings:
+              print(
+                  "Potential secret: "
+                  f"rule={finding.get('RuleID', 'unknown')} "
+                  f"file={finding.get('File', 'unknown')} "
+                  f"commit={finding.get('Commit', 'unknown')} "
+                  f"lines={finding.get('StartLine', '?')}-{finding.get('EndLine', '?')}"
+              )
+
+          if findings:
+              print(f"Gitleaks found {len(findings)} potential secret(s). Values are intentionally omitted.")
+              sys.exit(1)
+
+          print("Gitleaks found no potential secrets.")
+          PY
