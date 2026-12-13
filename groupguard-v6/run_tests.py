@@ -20,6 +20,7 @@ STEPS = [
     ("bot behaviour: smart forwarding (repeats, skip words, gap)", [PY, "tests/behaviour/test_smartdedup.py"]),
     ("bot behaviour: «پر کردن» (filling a channel with old content)", [PY, "tests/behaviour/test_fill.py"]),
     ("bot behaviour: the «group admins» switch (!مدیران)", [PY, "tests/behaviour/test_gadmins.py"]),
+    ("bot-admin claim codes: private-only and exposed-code revocation", [PY, "tests/behaviour/test_claim.py"]),
     ("bot behaviour: version 6 delivery (queues, hold, quiet hours, digest, copies, catching up ...)",
      [PY, "tests/behaviour/test_delivery.py"]),
     ("bot behaviour: version 6 commands (/set /srcset /dstset /mute)", [PY, "tests/behaviour/test_control.py"]),
