@@ -56,7 +56,7 @@ jobs:
       - name: Scan repository history for secrets
         run: >-
           "$HOME/go/bin/gitleaks" detect --source . --redact --exit-code 0 --no-banner
-          --report-format json --report-path "$RUNNER_TEMP/gitleaks-report.json"
+          --config .gitleaks.toml --report-format json --report-path "$RUNNER_TEMP/gitleaks-report.json"
       - name: Report redacted secret findings
         run: |
           python - <<'PY'
