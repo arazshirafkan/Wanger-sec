@@ -361,7 +361,10 @@ class DeliveryMixin:
     def _enqueue(self, kind: str, chat_id: int, msgs: list) -> None:
         if not msgs:
             return
+        cursor_key = str(chat_id)
+        previous_cursor = None
         if kind == "mirror":
+            previous_cursor = self.state.settings.setdefault("cur", {}).get(cursor_key, 0)
             self._advance(chat_id, msgs)
         if self.state.paused:
             self._paused_note()
@@ -369,18 +372,28 @@ class DeliveryMixin:
         key = (chat_id, msgs[0].id)
         if key in self._seen_set:
             return  # already queued (duplicate delivery)
-        if len(self._seen) == self._seen.maxlen:
-            self._seen_set.discard(self._seen[0])
-        self._seen.append(key)
-        self._seen_set.add(key)
         if self.queue.qsize() >= QUEUE_LIMIT:
             log.warning("forward queue is full, dropping a message")
+            # A source cursor must not move past a post that was rejected before
+            # entering the router queue; otherwise the poller can never replay it.
+            if kind == "mirror":
+                top = max((int(m.id) for m in msgs), default=0)
+                cur = self.state.settings.setdefault("cur", {})
+                if cur.get(cursor_key) == top and top > previous_cursor:
+                    cur[cursor_key] = previous_cursor
+                    self._stats_dirty = True
             if self._allow(("queue-full",), 3600):
                 self._spawn(self.notify_owner(
                     "⚠️ صفِ ارسال پر شد و بعضی پست‌ها دور ریخته شدند؛ احتمالاً چیزی خیلی کند است یا پست‌ها بی‌نهایت زیاد "
                     "آمده‌اند. وضعیت: /status"))
             self._why_add("⚠️", "صفِ ربات پر بود؛ یک پست دور ریخته شد")
             return
+        # Remember only accepted jobs. A rejected item can be replayed after
+        # capacity returns instead of being suppressed as an already-seen post.
+        if len(self._seen) == self._seen.maxlen:
+            self._seen_set.discard(self._seen[0])
+        self._seen.append(key)
+        self._seen_set.add(key)
         self.queue.put_nowait((kind, chat_id, msgs))
 
     def _advance(self, chat_id: int, msgs: list) -> None:
