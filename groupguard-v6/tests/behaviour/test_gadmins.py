@@ -56,6 +56,31 @@ class GBase(Base):
 
 # ===================================================== permission cache invalidation
 class PermissionCacheInvalidationTests(GBase):
+    async def test_failed_permission_lookups_are_briefly_cached(self):
+        self.client.perm_error = True
+
+        self.assertIsNone(await self.g._perm(G, GADMIN))
+        self.assertIsNone(await self.g._perm(G, GADMIN))
+        self.assertEqual(self.client.perm_calls.count((G, GADMIN)), 1)
+        self.assertIsNone(self.g._perm_cache[(G, GADMIN)][1])
+
+        # Once the short failure window expires, the bot tries Telegram again.
+        self.g._perm_cache[(G, GADMIN)] = (time.monotonic() - 1, None)
+        self.assertIsNone(await self.g._perm(G, GADMIN))
+        self.assertEqual(self.client.perm_calls.count((G, GADMIN)), 2)
+
+    async def test_failed_lookup_never_grants_group_admin_access(self):
+        await self.allowed()
+        self.client.perm_error = True
+
+        self.assertIsNone(await self.say("!لینک روشن", GADMIN))
+        self.assertFalse(self.on("links"))
+        self.assertEqual(self.client.perm_calls.count((G, GADMIN)), 1)
+        self.assertIsNone(await self.say("!فلود روشن", GADMIN))
+        self.assertFalse(self.on("flood"))
+        self.assertEqual(self.client.perm_calls.count((G, GADMIN)), 1)
+
+
     async def test_basic_group_admin_update_invalidates_the_cached_role(self):
         self.g._perm_cache[(G, GADMIN)] = (time.monotonic() + 300, (True, False))
 
