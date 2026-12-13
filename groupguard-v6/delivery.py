@@ -256,10 +256,7 @@ class DeliveryMixin:
         self._restore_pending: Optional[Tuple[dict, float]] = None
 
     def _task(self, coro) -> asyncio.Task:
-        t = asyncio.ensure_future(coro)
-        self._bg.add(t)
-        t.add_done_callback(self._bg.discard)
-        return t
+        return self._spawn(coro)
 
     # ================================================================================ settings
     def _g(self, name: str):
