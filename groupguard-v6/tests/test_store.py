@@ -62,6 +62,19 @@ class TelegramStoreTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_skips_newer_json_with_invalid_state_shape_and_uses_older_copy(self):
+        async def run():
+            raw = json.dumps({"admins": {"123": "owner"}})
+            invalid = Message(12, b'{"groups": {"-10": null}}')
+            older = Message(8, raw.encode("utf-8"))
+            client = Client([invalid, older])
+            store = TelegramStore(client)
+
+            self.assertEqual(await store.load(), raw)
+            self.assertEqual(store._ids, [12, 8])
+
+        asyncio.run(run())
+
     def test_returns_none_only_after_full_history_has_no_state_file(self):
         async def run():
             client = Client([
