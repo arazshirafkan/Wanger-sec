@@ -58,6 +58,7 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
         state.on_change = self._dirty.set
         self._bg = set()
         self._perm_cache: Dict[Tuple[int, int], Tuple[float, Optional[Tuple[bool, bool]]]] = {}
+        self._perm_outages: Dict[int, float] = {}
         self._throttles: Dict[tuple, float] = {}
         self._claim: Optional[Tuple[str, float]] = None     # (one-time code, expiry on the monotonic clock)
         self._claim_fails: list = []                         # monotonic times of wrong codes
@@ -165,6 +166,7 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
                 self.flood.sweep()
                 now = time.monotonic()
                 self._perm_cache = {k: v for k, v in self._perm_cache.items() if v[0] > now}
+                self._perm_outages = {k: v for k, v in self._perm_outages.items() if v > now}
                 self._throttles = {k: v for k, v in self._throttles.items() if v > now}
                 self._prune_moderation(now)
                 self._prune_publishing()
@@ -280,13 +282,19 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
         hit = self._perm_cache.get(key)
         if hit and hit[0] > now:
             return hit[1]
+        outage_until = self._perm_outages.get(chat_id, 0.0)
+        if outage_until > now:
+            self._perm_cache[key] = (outage_until, None)
+            return None
         try:
             p = await self.client.get_permissions(chat_id, uid)
         except Exception as e:
             # Unknown is never treated as an admin. Cache the failure briefly so a
             # Telegram/API outage does not trigger one permission request per message.
             log.debug("get_permissions(%s, %s) failed: %s", chat_id, uid, e)
-            self._perm_cache[key] = (now + PERM_ERROR_TTL, None)
+            outage_until = now + PERM_ERROR_TTL
+            self._perm_outages[chat_id] = outage_until
+            self._perm_cache[key] = (outage_until, None)
             return None
         val = (bool(p and p.is_admin), bool(p and p.is_creator))
         self._perm_cache[key] = (now + 60, val)
