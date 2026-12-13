@@ -45,22 +45,28 @@ class TelegramStore:
     async def load(self) -> Optional[str]:
         from telethon.tl.types import InputMessagesFilterDocument
 
-        found = []
-        async for m in self.client.iter_messages("me", limit=300, filter=InputMessagesFilterDocument):
+        # Do not cap this search at an arbitrary number of documents. Saved
+        # Messages may contain more than 300 documents, and treating an older
+        # state file as missing would start the bot with an empty configuration.
+        found_ids = []
+        async for m in self.client.iter_messages("me", limit=None, filter=InputMessagesFilterDocument):
             f = getattr(m, "file", None)
-            if f is not None and f.name == STATE_FILENAME:
-                found.append(m)
-        if not found:
-            return None
-        self._ids = [m.id for m in found]
-        for m in sorted(found, key=lambda m: m.id, reverse=True):  # newest first
+            if f is None or f.name != STATE_FILENAME:
+                continue
+            found_ids.append(m.id)
             data = await self.client.download_media(m, file=bytes)
             try:
                 text = data.decode("utf-8")
                 json.loads(text)
+                # Keep every copy encountered so far (including corrupt newer
+                # copies) eligible for cleanup on the next successful save.
+                self._ids = found_ids
                 return text
             except Exception:
                 log.warning("state copy (message %s) is unreadable, trying an older one", m.id)
+        if not found_ids:
+            return None
+        self._ids = found_ids
         # Never fall back to "empty": the next save would bury the real data.
         raise RuntimeError(
             "every saved copy of the state in Saved Messages is unreadable. "
