@@ -10,6 +10,7 @@ Run:  python tests/behaviour/test_gadmins.py
 import asyncio
 import os
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -51,6 +52,24 @@ class GBase(Base):
 
     async def let_background_run(self):
         await asyncio.sleep(0.05)
+
+
+# ===================================================== permission cache invalidation
+class PermissionCacheInvalidationTests(GBase):
+    async def test_basic_group_admin_update_invalidates_the_cached_role(self):
+        self.g._perm_cache[(G, GADMIN)] = (time.monotonic() + 300, (True, False))
+
+        await self.g.on_raw(types.UpdateChatParticipantAdmin(chat_id=G, user_id=GADMIN, is_admin=False))
+
+        self.assertNotIn((G, GADMIN), self.g._perm_cache)
+
+    async def test_channel_participant_update_invalidates_the_cached_role(self):
+        chat_id = -(10 ** 12 + G)
+        self.g._perm_cache[(chat_id, GADMIN)] = (time.monotonic() + 300, (True, False))
+
+        await self.g.on_raw(types.UpdateChannelParticipant(channel_id=G, user_id=GADMIN))
+
+        self.assertNotIn((chat_id, GADMIN), self.g._perm_cache)
 
 
 # ================================================================== the default
