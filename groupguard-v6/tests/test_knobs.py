@@ -190,9 +190,11 @@ class StorageTests(unittest.TestCase):
         kn.put(dst, "rate", 0)                              # a destination may switch it off
         self.assertEqual(kn.effective("rate", dst, src, glob), 0)
 
-    def test_effective_default_of_a_switch_that_is_on_by_default(self):
-        self.assertTrue(kn.effective("autocopy", {}, {}))
+    def test_autocopy_is_off_by_default_and_can_be_enabled_explicitly(self):
+        self.assertFalse(kn.effective("autocopy", {}, {}))
         h = {}
+        kn.put(h, "autocopy", True)
+        self.assertTrue(kn.effective("autocopy", h, {}))
         kn.put(h, "autocopy", False)
         self.assertFalse(kn.effective("autocopy", h, {}))
 
@@ -354,7 +356,8 @@ class ShowEdgeTests(unittest.TestCase):
     def test_lines_without_any_level(self):
         text = "\n".join(kn.lines("g"))
         self.assertIn("[rate]: خاموش (پیش‌فرض)", text)
-        self.assertIn("[poll]: 10 دقیقه (پیش‌فرض)", text)
+        self.assertIn("[poll]: خاموش (پیش‌فرض)", text)
+        self.assertIn("[catchup]: خاموش (پیش‌فرض)", text)
 
     def test_list_lines_have_no_origin_mark(self):
         label = kn.BY_NAME["only"].label
