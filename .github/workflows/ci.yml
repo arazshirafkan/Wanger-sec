@@ -30,3 +30,56 @@ jobs:
         run: python -m compileall -q groupguard-v6 main.py
       - name: Run full test suite
         run: python groupguard-v6/run_tests.py
+
+  security:
+    name: Dependency and secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependency auditor
+        run: python -m pip install "pip-audit==2.9.0"
+      - name: Audit Python dependencies
+        run: pip-audit --strict -r requirements.txt
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+      - name: Install Gitleaks
+        run: go install github.com/zricethezav/gitleaks/v8@v8.24.2
+      - name: Scan repository history for secrets
+        run: >-
+          "$HOME/go/bin/gitleaks" detect --source . --redact --exit-code 0 --no-banner
+          --config .gitleaks.toml --report-format json --report-path "$RUNNER_TEMP/gitleaks-report.json"
+      - name: Report redacted secret findings
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          report = os.path.join(os.environ["RUNNER_TEMP"], "gitleaks-report.json")
+          with open(report, encoding="utf-8") as stream:
+              findings = json.load(stream)
+
+          for finding in findings:
+              print(
+                  "Potential secret: "
+                  f"rule={finding.get('RuleID', 'unknown')} "
+                  f"file={finding.get('File', 'unknown')} "
+                  f"commit={finding.get('Commit', 'unknown')} "
+                  f"lines={finding.get('StartLine', '?')}-{finding.get('EndLine', '?')}"
+              )
+
+          if findings:
+              print(f"Gitleaks found {len(findings)} potential secret(s). Values are intentionally omitted.")
+              sys.exit(1)
+
+          print("Gitleaks found no potential secrets.")
+          PY
