@@ -64,9 +64,10 @@ class PermissionCacheInvalidationTests(GBase):
         self.assertEqual(self.client.perm_calls.count((G, GADMIN)), 1)
         self.assertIsNone(self.g._perm_cache[(G, GADMIN)][1])
 
-        # Once the short failure window expires, the bot tries Telegram again.
-        self.g._perm_outages.pop(G, None)
-        self.g._perm_cache.pop((G, GADMIN), None)
+        # Expire both timestamps explicitly; the next lookup must reach Telegram.
+        expired_at = time.monotonic() - 1
+        self.g._perm_outages[G] = expired_at
+        self.g._perm_cache[(G, GADMIN)] = (expired_at, None)
         self.assertIsNone(await self.g._perm(G, GADMIN))
         self.assertEqual(self.client.perm_calls.count((G, GADMIN)), 2)
 
