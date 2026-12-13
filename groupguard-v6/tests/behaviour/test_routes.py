@@ -567,16 +567,18 @@ class AdminByCodeTests(RouteBase):
             self.assertIn(word, reply, word)
         self.assertEqual(self.state.admins, {})               # nobody is appointed yet
 
-    async def test_a_person_uses_the_code_in_a_group(self):
+    async def test_a_person_cannot_use_the_code_in_a_group(self):
         code, _ = await self.new_code()
         _, ev = await self.group_msg(f"!پذیرش {code}", sender=ADMIN)
-        self.assertTrue(self.state.is_admin(ADMIN), ev.replies)
-        self.assertIn("ادمین ربات", ev.replies[0])
-        self.assertIn("!فعال 30", ev.replies[0])
+        self.assertFalse(self.state.is_admin(ADMIN), ev.replies)
+        self.assertIsNone(self.g._claim)
+        self.assertIn("باطل شد", ev.replies[0])
+        self.assertIn("پیوی", ev.replies[0])
         await self.tick()
-        self.assertTrue([t for t in self.client.texts(OWNER) if str(ADMIN) in t and "ادمین ربات شد" in t])
-        _, ev = await self.group_msg("!فعال 30", sender=ADMIN)
-        self.assertTrue(self.state.is_active(G))
+        self.assertTrue([
+            t for t in self.client.texts(OWNER)
+            if "کد یک‌بارمصرف ادمین‌شدن در گروه" in t and str(G) in t
+        ])
 
     async def test_a_person_uses_the_code_in_private(self):
         code, _ = await self.new_code()
