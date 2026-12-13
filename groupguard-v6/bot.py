@@ -915,9 +915,9 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
             code = self._new_claim()
             return (
                 "برای ساختن «ادمین ربات» یکی از این راه‌ها را برو:\n\n"
-                "۱) با کد (ساده): به آن شخص بگو داخل گروه (یا در پیوی همین اکانت) بنویسد:\n"
+                "۱) با کد (ساده): کد را خصوصی به آن شخص بده تا فقط در پیوی همین اکانت بفرستد (نه داخل گروه):\n"
                 f"!پذیرش {code}\n"
-                "این کد ۳۰ دقیقه اعتبار دارد و فقط یک‌بار کار می‌کند؛ آن را فقط به همان شخص بده.\n\n"
+                "این کد ۳۰ دقیقه اعتبار دارد و فقط یک‌بار کار می‌کند. اگر در گروه فرستاده شود، برای امنیت باطل می‌شود.\n\n"
                 "۲) با ریپلای: داخل گروه روی یکی از پیام‌های او ریپلای کن و بنویس: !ادمین\n\n"
                 "۳) با آیدی: /addadmin 123456789   یا   /addadmin @username\n\n"
                 "راهنمای کامل: /help ادمین")
@@ -942,6 +942,23 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
         if self._level(sender) is not None or now < self._claim_lock_until:
             return False
         given = cmd.args[0] if cmd.args else ""
+        if not event.is_private:
+            # A claim code posted in a group is visible to every member. If the
+            # correct code is exposed there, revoke it rather than let someone
+            # else race the intended recipient to become a bot admin.
+            if hmac.compare_digest(given.encode("utf-8"), claim[0].encode("utf-8")):
+                self._claim = None
+                self._claim_fails = []
+                await self._reply(
+                    event,
+                    "⚠️ این کد در گروه دیده می‌شود و برای امنیت باطل شد. از مالک کد تازه بگیر و آن را فقط در پیوی همین اکانت بفرست.",
+                )
+                self._spawn(self.notify_owner(
+                    f"⚠️ کد یک‌بارمصرف ادمین‌شدن در گروه {event.chat_id} منتشر شد و باطل شد. "
+                    "در صورت نیاز، کد تازه را فقط خصوصی به فرد موردنظر بده."
+                ))
+                return True
+            return False
         if not hmac.compare_digest(given.encode("utf-8"), claim[0].encode("utf-8")):
             self._claim_fails = [t for t in self._claim_fails if now - t < CLAIM_FAIL_WINDOW] + [now]
             if len(self._claim_fails) >= CLAIM_MAX_FAILS:       # somebody is guessing
