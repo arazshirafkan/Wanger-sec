@@ -1497,6 +1497,19 @@ class ReviewTests(DBase):
 
 # ====================================================================== channels that forbid forwarding
 class AutoCopyTests(DBase):
+    async def chans(self, sources=1, dests=1):
+        await super().chans(sources=sources, dests=dests)
+        # These tests cover the opt-in copy behavior, not its safe default.
+        kn.put(self.state.settings, "autocopy", True)
+
+    async def test_autocopy_is_disabled_by_default(self):
+        await DBase.chans(self)
+        self.forbid()
+        await self.post("خبر")
+        self.assertEqual(self.copies(DST), [])
+        self.assertFalse(self.src().get("nf"))
+        self.assertEqual(len(self.told("انجام نشد")), 1)
+
     def forbid(self):
         self.client.fail_forward = errors.ChatForwardsRestrictedError()
 
@@ -1982,6 +1995,11 @@ class EditSyncTests(DBase):
 
 # ====================================================================== catching up on missed posts
 class PollTests(DBase):
+    async def chans(self, sources=1, dests=1):
+        await super().chans(sources=sources, dests=dests)
+        # Polling is deliberately off by default; enable it for poll-specific tests.
+        kn.put(self.state.settings, "poll", 600)
+
     def put(self, text, age=timedelta(0), chat=SRC, **kw):
         """A post that is in the channel but that no update brought (the bot was off)."""
         m = Msg(text, sender=None, chat=chat, date=datetime.now(timezone.utc) - age, **kw)
@@ -2026,7 +2044,7 @@ class PollTests(DBase):
     async def test_old_posts_are_not_caught_up(self):
         await self.chans()
         await self.start_at_the_end()
-        m = self.put("خیلی قدیمی", age=timedelta(hours=10))         # older than the 6 hours of the default
+        m = self.put("خیلی قدیمی", age=timedelta(hours=2))          # catch-up is off; only the last hour is eligible
         self.assertEqual(await self.g._poll_once(), 0)
         await self.drain()
         self.assertEqual(self.fwd(), [])

@@ -1203,7 +1203,7 @@ class StatusTests(IBase):
     async def test_the_polling_and_the_report(self):
         await self.chans()
         text = await self.cmd("/status")
-        self.assertIn("پایشِ مبدأها: هر 10 دقیقه | گزارشِ روزانه: خاموش", text)
+        self.assertIn("پایشِ مبدأها: فقط یک‌بار بعد از روشن‌شدن | گزارشِ روزانه: خاموش", text)
         await self.cmd("/set report 21:00")
         await self.cmd("/set poll off")
         text = await self.cmd("/status")

@@ -44,7 +44,7 @@ class SetTests(CBase):
         await self.cmd("/set rate 30")
         text = await self.cmd("/set")
         self.assertIn("[rate]: 30 پست در ساعت\n", text + "\n")          # set here: no note
-        self.assertIn("[poll]: 10 دقیقه (پیش‌فرض)", text)
+        self.assertIn("[poll]: خاموش (پیش‌فرض)", text)
 
     async def test_one_setting_is_explained(self):
         text = await self.cmd("/set hold")

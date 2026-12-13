@@ -1,6 +1,6 @@
 # Wanger Security (GroupGuard)
 
-نسخهٔ اصلی برنامه در پوشهٔ `groupguard/` قرار دارد. فایل‌های ریشه برای سازگاری با تنظیمات فعلی Render حفظ شده‌اند.
+نسخهٔ اصلی برنامه در پوشهٔ `groupguard-v6/` قرار دارد. فایل‌های ریشه برای سازگاری با تنظیمات فعلی Render حفظ شده‌اند.
 
 ## راه‌اندازی روی Render
 
@@ -11,7 +11,7 @@
 - **Start Command:** `python main.py`
 - **Health Check Path:** `/health`
 
-فایل `requirements.txt` ریشه وابستگی‌های `groupguard/requirements.txt` را نصب می‌کند و `main.py` ریشه اجرای برنامهٔ داخل `groupguard/` را به عهده دارد.
+فایل `requirements.txt` ریشه وابستگی‌های `groupguard-v6/requirements.txt` را نصب می‌کند و `main.py` ریشه اجرای برنامهٔ داخل `groupguard-v6/` را به عهده دارد.
 
 در بخش Environment Variables مقادیر لازم را وارد کن:
 
@@ -24,9 +24,9 @@
 
 ## ساختار
 
-- `groupguard/`: کد اصلی، ماژول‌ها و تست‌های نسخهٔ جدید
+- `groupguard-v6/`: کد اصلی، ماژول‌ها و تست‌های نسخهٔ جدید
 - `main.py`: ورودی سازگار با تنظیم فعلی Render
-- `requirements.txt`: وابستگی‌های ریشه که به فایل داخل groupguard ارجاع می‌دهد
+- `requirements.txt`: وابستگی‌های ریشه که به فایل داخل groupguard-v6 ارجاع می‌دهد
 - `.env.example`: نمونهٔ متغیرهای محیطی
 - `.gitignore`: جلوگیری از ثبت فایل‌های حساس و محلی
 
@@ -35,13 +35,13 @@
 از ریشهٔ مخزن:
 
 ```bash
-python -m unittest discover -s groupguard/tests -v
+python groupguard-v6/run_tests.py
 ```
 
-یا از پوشهٔ `groupguard`:
+یا از پوشهٔ `groupguard-v6`:
 
 ```bash
-python -m unittest discover -s tests -v
+python run_tests.py
 ```
 
 ## cron-job.org
