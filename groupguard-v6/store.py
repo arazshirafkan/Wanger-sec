@@ -7,7 +7,6 @@ For running on your own computer/VPS there is also a plain-file store.
 from __future__ import annotations
 
 import io
-import json
 import logging
 import os
 from typing import List, Optional
