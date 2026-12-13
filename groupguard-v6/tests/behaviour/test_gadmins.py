@@ -65,8 +65,8 @@ class PermissionCacheInvalidationTests(GBase):
         self.assertIsNone(self.g._perm_cache[(G, GADMIN)][1])
 
         # Once the short failure window expires, the bot tries Telegram again.
-        self.g._perm_outages.pop(G, None)
-        self.g._perm_cache[(G, GADMIN)] = (time.monotonic() - 1, None)
+        self.g._perm_outages[G] = time.monotonic() - 1
+        self.g._perm_cache.pop((G, GADMIN), None)
         self.assertIsNone(await self.g._perm(G, GADMIN))
         self.assertEqual(self.client.perm_calls.count((G, GADMIN)), 2)
 
@@ -79,7 +79,7 @@ class PermissionCacheInvalidationTests(GBase):
 
         # The group-level cooldown expires; the next lookup can reach Telegram again.
         self.g._perm_outages[G] = time.monotonic() - 1
-        self.g._perm_cache[(G, GADMIN2)] = (time.monotonic() - 1, None)
+        self.g._perm_cache.pop((G, GADMIN2), None)
         self.assertIsNone(await self.g._perm(G, GADMIN2))
         self.assertEqual(len([c for c in self.client.perm_calls if c[0] == G]), 2)
 
