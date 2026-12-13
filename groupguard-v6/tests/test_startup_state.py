@@ -23,6 +23,14 @@ class StartupStateTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_empty_state_file_is_not_treated_as_missing(self):
+        async def run():
+            stop = asyncio.Event()
+            with self.assertRaisesRegex(RuntimeError, "refusing to start with an empty state"):
+                await main._load_state(Store(""), stop, State, lambda _e: False)
+
+        asyncio.run(run())
+
     def test_invalid_state_shape_is_not_replaced_with_empty_state(self):
         async def run():
             stop = asyncio.Event()
