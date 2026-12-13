@@ -1,8 +1,8 @@
 title = "Wanger Security Gitleaks configuration"
 
 [[allowlists]]
-description = "The original environment template contained a documented placeholder, not a live Telegram session."
-commits = ["371fb869a4a8840a69cbe165f4743d6d401db4a1"]
-paths = ["^\\.env\\.example$"]
+description = "Ignore the documented non-secret placeholder used in the historical environment template."
+regexTarget = "secret"
+regexes = ['''replace_with_telegram_api_hash''', '''replace_with_string_session''']
 rules = ["generic-api-key"]
 condition = "AND"
