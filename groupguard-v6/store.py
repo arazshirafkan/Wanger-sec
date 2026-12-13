@@ -57,13 +57,16 @@ class TelegramStore:
             data = await self.client.download_media(m, file=bytes)
             try:
                 text = data.decode("utf-8")
-                json.loads(text)
+                # Syntax alone is not enough: a JSON document with an invalid
+                # state shape must not hide an older, recoverable backup.
+                from state import State
+                State.from_json(text)
                 # Keep every copy encountered so far (including corrupt newer
                 # copies) eligible for cleanup on the next successful save.
                 self._ids = found_ids
                 return text
             except Exception:
-                log.warning("state copy (message %s) is unreadable, trying an older one", m.id)
+                log.warning("state copy (message %s) is unreadable or invalid, trying an older one", m.id)
         if not found_ids:
             return None
         self._ids = found_ids
