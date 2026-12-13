@@ -32,7 +32,7 @@ async def _load_state(store, stop, State, is_session_dead):
             log.warning("loading the saved state failed (%s) - retrying", e)
             await _sleep_or_stop(stop, 15)
             continue
-        if not raw:
+        if raw is None:
             log.info("no saved state yet - starting fresh")
             return State()
         try:
