@@ -1,8 +1,10 @@
 title = "Wanger Security Gitleaks configuration"
 
 [[allowlists]]
-description = "Ignore the documented non-secret placeholder used in the historical environment template."
-regexTarget = "secret"
-regexes = ['''replace_with_telegram_api_hash''', '''replace_with_string_session''']
+description = "Ignore only the documented non-secret API_HASH placeholder in its original historical environment template commit."
+regexTarget = "line"
+regexes = ['''^API_HASH=replace_with_telegram_api_hash$''']
+paths = ['''^\.env\.example$''']
+commits = ["371fb869a4a8840a69cbe165f4743d6d401db4a1"]
 rules = ["generic-api-key"]
 condition = "AND"
