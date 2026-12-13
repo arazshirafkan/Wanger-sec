@@ -384,7 +384,17 @@ class ModerationMixin:
     # ------------------------------------------------------------ join requests
     @safe
     async def on_raw(self, update) -> None:
-        """Telegram says that join requests are waiting in a group."""
+        """Handle join requests and invalidate cached roles after Telegram participant updates."""
+        if isinstance(update, types.UpdateChatParticipantAdmin):
+            self._invalidate_perm(update.chat_id, update.user_id)
+            return
+        if isinstance(update, types.UpdateChannelParticipant):
+            try:
+                chat_id = utils.get_peer_id(types.PeerChannel(update.channel_id))
+            except Exception:
+                return
+            self._invalidate_perm(chat_id, update.user_id)
+            return
         if not isinstance(update, types.UpdatePendingJoinRequests):
             return
         try:
