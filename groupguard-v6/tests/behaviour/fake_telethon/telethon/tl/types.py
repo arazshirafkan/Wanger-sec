@@ -26,6 +26,14 @@ class InputMessagesFilterDocument: pass
 class UpdatePendingJoinRequests:
     def __init__(self, peer, requests_pending=0, recent_requesters=()):
         self.peer, self.requests_pending, self.recent_requesters = peer, requests_pending, list(recent_requesters)
+class UpdateChatParticipantAdmin:
+    def __init__(self, chat_id, user_id, is_admin=True, version=1):
+        self.chat_id, self.user_id, self.is_admin, self.version = chat_id, user_id, is_admin, version
+class UpdateChannelParticipant:
+    def __init__(self, channel_id, user_id, actor_id=1, date=0, prev_participant=None, new_participant=None):
+        self.channel_id, self.user_id = channel_id, user_id
+        self.actor_id, self.date = actor_id, date
+        self.prev_participant, self.new_participant = prev_participant, new_participant
 
 _RIGHTS = ("view_messages", "send_messages", "send_media", "send_stickers", "send_gifs", "send_games",
            "send_inline", "embed_links", "send_polls", "change_info", "invite_users", "pin_messages",

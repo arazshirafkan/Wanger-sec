@@ -109,7 +109,9 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
         c.add_event_handler(self.on_edit, events.MessageEdited())
         c.add_event_handler(self.on_album, events.Album())
         c.add_event_handler(self.on_chat_action, events.ChatAction())
-        c.add_event_handler(self.on_raw, events.Raw(types.UpdatePendingJoinRequests))
+        c.add_event_handler(self.on_raw, events.Raw((
+            types.UpdatePendingJoinRequests, types.UpdateChannelParticipant, types.UpdateChatParticipantAdmin
+        )))
         for coro in (self._worker(), self._press_worker(), self._saver(), self._maintenance(),
                      self._joinreq_poller(), self._sched_loop(), self._fill_worker(), self._poller()):
             self._spawn(coro)
@@ -265,9 +267,13 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
             pass
         return self._md_mention(uid, name)
 
+    def _invalidate_perm(self, chat_id: int, uid: int) -> None:
+        """Forget a cached Telegram group role after a participant update."""
+        self._perm_cache.pop((chat_id, uid), None)
+
     async def _perm(self, chat_id: int, uid: int) -> Optional[Tuple[bool, bool]]:
-        """(is_admin, is_creator) of a user in a chat, cached for 5 minutes.
-        None if it could not be found out."""
+        """(is_admin, is_creator) of a user in a chat, cached briefly as a fallback.
+        Participant updates invalidate this entry immediately when Telegram reports them."""
         key = (chat_id, uid)
         now = time.monotonic()
         hit = self._perm_cache.get(key)
@@ -279,7 +285,7 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
             log.debug("get_permissions(%s, %s) failed: %s", chat_id, uid, e)
             return None
         val = (bool(p and p.is_admin), bool(p and p.is_creator))
-        self._perm_cache[key] = (now + 300, val)
+        self._perm_cache[key] = (now + 60, val)
         return val
 
     async def _is_group_admin(self, chat_id: int, uid: int) -> Optional[bool]:

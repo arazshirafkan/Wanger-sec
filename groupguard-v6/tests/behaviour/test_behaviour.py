@@ -566,7 +566,11 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         names = sorted(cb.__name__ for cb, _ in client.handlers)
         self.assertEqual(names, ["on_album", "on_chat_action", "on_edit", "on_message", "on_raw"])
         raw = [ev for cb, ev in client.handlers if cb.__name__ == "on_raw"][0]
-        self.assertIs(raw.args[0], types.UpdatePendingJoinRequests)      # join-request updates
+        self.assertEqual(raw.args[0], (
+            types.UpdatePendingJoinRequests,
+            types.UpdateChannelParticipant,
+            types.UpdateChatParticipantAdmin,
+        ))  # join-request and participant-role updates
         hello = [s for s in client.sent if s.chat == OWNER]
         self.assertEqual(len(hello), 1)
         self.assertTrue(hello[0].kw["silent"])
