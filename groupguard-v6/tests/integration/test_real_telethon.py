@@ -7,6 +7,7 @@ import asyncio
 import os
 import sys
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
