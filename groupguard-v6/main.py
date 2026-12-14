@@ -75,6 +75,8 @@ async def _load_state(store, stop, State, is_session_dead):
             log.info("state loaded: %d groups, %d admins", len(state.groups), len(state.admins))
             return state
         except Exception as e:
+            # Never replace an unreadable saved state with an empty one: the
+            # next autosave would destroy the owner's existing configuration.
             raise RuntimeError(
                 "the saved state is unreadable; refusing to start with an empty state"
             ) from e
@@ -90,8 +92,13 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
     from store import FileStore, TelegramStore
 
     def dead(e: BaseException) -> None:
-        log.error("the Telegram session is not usable (%s). Create a new TG_SESSION with "
-                  "make_session.py, put it in the environment variables and redeploy.", type(e).__name__)
+        session_name = "TG_TEST_SESSION" if cfg.telegram_test_mode else "TG_SESSION"
+        log.error(
+            "the Telegram session is not usable (%s). Create a new %s with the "
+            "appropriate session helper, put it in the environment variables and redeploy.",
+            type(e).__name__,
+            session_name,
+        )
         health.set("session_invalid", type(e).__name__)
 
     try:
@@ -158,6 +165,7 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
             return
         raise
 
+    # ---- run until we are told to stop; reconnect if the link drops
     guard_shutdown = False
     try:
         while not stop.is_set():
@@ -175,9 +183,11 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
                     )
                     if stopper in done:
                         break
-                    runner.result()
+                    runner.result()  # raises if Telegram ended the session
                     log.warning("disconnected from Telegram - reconnecting")
                 finally:
+                    # Do not leave an orphaned run_until_disconnected()/stop.wait()
+                    # task behind when either side of the race completes.
                     await _cancel_and_wait(runner, stopper)
             except Exception as e:
                 if is_session_dead(e):
@@ -224,9 +234,12 @@ async def amain() -> int:
         try:
             loop.add_signal_handler(sig, stop.set)
         except (NotImplementedError, RuntimeError, ValueError):
-            pass
+            pass  # e.g. Windows
 
     if cfg.startup_delay > 0:
+        # During a deploy Render starts the new instance before the old one is
+        # gone. Two logins with the same session at the same time can make
+        # Telegram revoke it, so wait until the old one has left.
         log.info("waiting %ss before connecting to Telegram", cfg.startup_delay)
         await _sleep_or_stop(stop, cfg.startup_delay)
 
@@ -237,7 +250,7 @@ async def amain() -> int:
     except Exception as e:
         log.exception("fatal error")
         health.set("error", type(e).__name__)
-        await asyncio.sleep(30)
+        await asyncio.sleep(30)  # do not restart in a tight loop
         return 1
     return 0
 
