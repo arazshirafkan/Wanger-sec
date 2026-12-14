@@ -140,7 +140,7 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dead_session_during_startup_also_cleans_up(self):
         FakeGuard.failure = SessionDead("session revoked")
-        self.stop.set()
+        asyncio.get_running_loop().call_soon(self.stop.set)
 
         await main.run_bot(self.cfg, self.health, self.stop)
 
