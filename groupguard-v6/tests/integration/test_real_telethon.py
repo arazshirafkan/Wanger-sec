@@ -3,6 +3,7 @@
 These tests instantiate and serialize real Telethon objects. They never connect to
 Telegram and require no API credentials or user session.
 """
+import asyncio
 import os
 import sys
 import unittest
@@ -105,16 +106,32 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         )
         update = types.UpdateNewMessage(message=message, pts=3, pts_count=1)
 
-        incoming_event = events.NewMessage(incoming=True).build(update)
-        outgoing_event = events.NewMessage(outgoing=True).build(update)
+        incoming_builder = events.NewMessage(incoming=True)
+        outgoing_builder = events.NewMessage(outgoing=True)
+        incoming_event = incoming_builder.build(update)
+        outgoing_event = outgoing_builder.build(update)
 
         self.assertIsNotNone(incoming_event)
         self.assertIsNotNone(outgoing_event)
         self.assertTrue(outgoing_event.out)
         self.assertEqual(outgoing_event.chat_id, -42)
         self.assertEqual(outgoing_event.raw_text, "outgoing group message from a real TL object")
-        self.assertIsNone(events.NewMessage(incoming=True).filter(outgoing_event))
-        self.assertIsNotNone(events.NewMessage(outgoing=True).filter(outgoing_event))
+
+        # Telethon requires event builders to be resolved before filter() is
+        # called. With no chat/from-user filters this resolution stays offline.
+        client = TelegramClient(
+            StringSession(),
+            api_id=12345,
+            api_hash="0123456789abcdef0123456789abcdef",
+            connection_retries=0,
+        )
+        async def resolve_builders():
+            await incoming_builder.resolve(client)
+            await outgoing_builder.resolve(client)
+
+        asyncio.run(resolve_builders())
+        self.assertIsNone(incoming_builder.filter(outgoing_event))
+        self.assertIsNotNone(outgoing_builder.filter(outgoing_event))
 
     def test_real_edited_group_update_builds_a_message_edited_event(self):
         message = types.Message(
