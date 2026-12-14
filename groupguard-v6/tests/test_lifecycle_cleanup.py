@@ -118,13 +118,7 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.modules.__enter__()
-        self.load_state = patch(
-            "main._load_state", new=AsyncMock(return_value=FakeState())
-        )
-        self.load_state.__enter__()
-
     async def asyncTearDown(self):
-        self.load_state.__exit__(None, None, None)
         self.modules.__exit__(None, None, None)
 
     async def test_cancel_and_wait_retrieves_cancelled_task(self):
@@ -144,8 +138,9 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(finalized.is_set())
 
     async def test_unexpected_partial_startup_shuts_down_guard_and_client(self):
-        with self.assertRaisesRegex(RuntimeError, "startup failed"):
-            await main.run_bot(self.cfg, self.health, self.stop)
+        with patch("main._load_state", new=AsyncMock(return_value=FakeState())):
+            with self.assertRaisesRegex(RuntimeError, "startup failed"):
+                await main.run_bot(self.cfg, self.health, self.stop)
 
         self.assertEqual(len(FakeGuard.instances), 1)
         self.assertEqual(FakeGuard.instances[0].shutdown_calls, 1)
@@ -157,7 +152,8 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
         FakeGuard.failure = None
         self.client.run_hook = self.stop.set
 
-        await main.run_bot(self.cfg, self.health, self.stop)
+        with patch("main._load_state", new=AsyncMock(return_value=FakeState())):
+            await main.run_bot(self.cfg, self.health, self.stop)
 
         self.assertTrue(self.client.runner_finalized.is_set())
         self.assertEqual(FakeGuard.instances[0].shutdown_calls, 1)
@@ -170,8 +166,9 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
         async def stop_after_first_retry(_stop, _seconds):
             self.stop.set()
 
-        with patch("main._sleep_or_stop", new=AsyncMock(side_effect=stop_after_first_retry)):
-            await main.run_bot(self.cfg, self.health, self.stop)
+        with patch("main._load_state", new=AsyncMock(return_value=FakeState())):
+            with patch("main._sleep_or_stop", new=AsyncMock(side_effect=stop_after_first_retry)):
+                await main.run_bot(self.cfg, self.health, self.stop)
 
         self.assertIn(("reconnecting", "ConnectionError"), self.health.values)
         self.assertEqual(FakeGuard.instances[0].shutdown_calls, 1)
@@ -226,7 +223,8 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
         FakeGuard.failure = SessionDead("session revoked")
         asyncio.get_running_loop().call_soon(self.stop.set)
 
-        await main.run_bot(self.cfg, self.health, self.stop)
+        with patch("main._load_state", new=AsyncMock(return_value=FakeState())):
+            await main.run_bot(self.cfg, self.health, self.stop)
 
         self.assertEqual(FakeGuard.instances[0].shutdown_calls, 1)
         self.assertEqual(self.client.disconnect_calls, 1)
