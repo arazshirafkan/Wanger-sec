@@ -3,6 +3,7 @@
 These tests instantiate and serialize real Telethon objects. They never connect to
 Telegram and require no API credentials or user session.
 """
+import asyncio
 import os
 import sys
 import unittest
@@ -93,6 +94,63 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertEqual(event.sender_id, 99)
         self.assertEqual(event.raw_text, "channel post from a real TL object")
         self.assertTrue(event.message.post)
+
+    def test_real_outgoing_update_preserves_direction_and_builder_filters(self):
+        message = types.Message(
+            id=9,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="outgoing group message from a real TL object",
+            out=True,
+        )
+        update = types.UpdateNewMessage(message=message, pts=3, pts_count=1)
+
+        incoming_builder = events.NewMessage(incoming=True)
+        outgoing_builder = events.NewMessage(outgoing=True)
+        incoming_event = incoming_builder.build(update)
+        outgoing_event = outgoing_builder.build(update)
+
+        self.assertIsNotNone(incoming_event)
+        self.assertIsNotNone(outgoing_event)
+        self.assertTrue(outgoing_event.out)
+        self.assertEqual(outgoing_event.chat_id, -42)
+        self.assertEqual(outgoing_event.raw_text, "outgoing group message from a real TL object")
+
+        # Telethon requires event builders to be resolved before filter() is
+        # called. With no chat/from-user filters this resolution stays offline.
+        client = TelegramClient(
+            StringSession(),
+            api_id=12345,
+            api_hash="0123456789abcdef0123456789abcdef",
+            connection_retries=0,
+        )
+        async def resolve_builders():
+            await incoming_builder.resolve(client)
+            await outgoing_builder.resolve(client)
+
+        asyncio.run(resolve_builders())
+        self.assertIsNone(incoming_builder.filter(outgoing_event))
+        self.assertIsNotNone(outgoing_builder.filter(outgoing_event))
+
+    def test_real_edited_group_update_builds_a_message_edited_event(self):
+        message = types.Message(
+            id=10,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="edited group message from a real TL object",
+        )
+        update = types.UpdateEditMessage(message=message, pts=4, pts_count=1)
+
+        event = events.MessageEdited().build(update)
+
+        self.assertIsNotNone(event)
+        self.assertIs(event.message, message)
+        self.assertEqual(event.chat_id, -42)
+        self.assertEqual(event.sender_id, 99)
+        self.assertEqual(event.raw_text, "edited group message from a real TL object")
+        self.assertFalse(event.out)
 
     def test_groupguard_modules_import_against_real_telethon(self):
         import bot
