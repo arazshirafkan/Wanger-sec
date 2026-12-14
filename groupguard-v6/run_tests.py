@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 STEP_TIMEOUT_SECONDS = 300
 STEPS = [
-    ("pure logic (state, commands, spam detectors ...)", [PY, "-m", "unittest", "discover", "-s", "tests"]),
+    ("pure logic (state, commands, spam detectors ...)", [PY, "-m", "unittest", "discover", "-s", "tests", "-v"]),
     ("real Telethon integration (offline TL objects, requests, event builders, client)",
      [PY, "tests/integration/test_real_telethon.py"]),
     ("bot behaviour: roles, activation, forwarding", [PY, "tests/behaviour/test_behaviour.py"]),
