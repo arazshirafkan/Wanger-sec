@@ -3,7 +3,12 @@
 These tests instantiate and serialize real Telethon objects. They never connect to
 Telegram and require no API credentials or user session.
 """
+import os
+import sys
 import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, ROOT)
 
 import telethon
 from telethon import events, functions, types, utils
@@ -41,6 +46,21 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertIsInstance(builder, events.NewMessage)
         self.assertEqual(builder.chats, [-1000000123456])
         self.assertTrue(builder.incoming)
+
+    def test_groupguard_modules_import_against_real_telethon(self):
+        import bot
+        import config
+        import delivery
+        import health
+        import state
+        import store
+
+        self.assertTrue(hasattr(bot, "GroupGuard"))
+        self.assertTrue(hasattr(delivery, "Delivery"))
+        self.assertTrue(hasattr(health, "HealthServer"))
+        self.assertTrue(config.Config)
+        self.assertTrue(state.State)
+        self.assertTrue(store.FileStore)
 
     def test_real_client_can_be_constructed_without_network_access(self):
         client = TelegramClient(
