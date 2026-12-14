@@ -17,8 +17,12 @@ class FakeClient:
     def __init__(self):
         self.connected = False
         self.disconnect_calls = 0
+        self.connect_calls = 0
+        self.run_hook = None
+        self.runner_finalized = asyncio.Event()
 
     async def connect(self):
+        self.connect_calls += 1
         self.connected = True
 
     async def is_user_authorized(self):
@@ -26,6 +30,15 @@ class FakeClient:
 
     def is_connected(self):
         return self.connected
+
+    async def run_until_disconnected(self):
+        try:
+            if self.run_hook is not None:
+                self.run_hook()
+                await asyncio.Event().wait()
+            raise ConnectionError("simulated network drop")
+        finally:
+            self.runner_finalized.set()
 
     async def disconnect(self):
         self.disconnect_calls += 1
@@ -50,7 +63,8 @@ class FakeGuard:
         type(self).instances.append(self)
 
     async def start(self):
-        raise type(self).failure
+        if type(self).failure is not None:
+            raise type(self).failure
 
     async def shutdown(self):
         self.shutdown_calls += 1
@@ -137,6 +151,70 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeGuard.instances[0].shutdown_calls, 1)
         self.assertEqual(self.client.disconnect_calls, 1)
         self.assertFalse(self.client.connected)
+
+
+    async def test_run_loop_cancels_runner_when_stop_signal_wins(self):
+        FakeGuard.failure = None
+        self.client.run_hook = self.stop.set
+
+        await main.run_bot(self.cfg, self.health, self.stop)
+
+        self.assertTrue(self.client.runner_finalized.is_set())
+        self.assertEqual(FakeGuard.instances[0].shutdown_calls, 1)
+        self.assertFalse(self.client.connected)
+        self.assertIn(("connected", ""), self.health.values)
+
+    async def test_transient_disconnect_updates_health_and_closes_client(self):
+        FakeGuard.failure = None
+
+        async def stop_after_first_retry(_stop, _seconds):
+            self.stop.set()
+
+        with patch("main._sleep_or_stop", new=AsyncMock(side_effect=stop_after_first_retry)):
+            await main.run_bot(self.cfg, self.health, self.stop)
+
+        self.assertIn(("reconnecting", "ConnectionError"), self.health.values)
+        self.assertEqual(FakeGuard.instances[0].shutdown_calls, 1)
+        self.assertGreaterEqual(self.client.disconnect_calls, 2)
+        self.assertFalse(self.client.connected)
+
+    async def test_load_state_retries_temporary_store_failure(self):
+        class FlakyStore:
+            def __init__(self):
+                self.calls = 0
+
+            async def load(self):
+                self.calls += 1
+                if self.calls == 1:
+                    raise TimeoutError("temporary storage outage")
+                return '{"groups": {}, "admins": {}}'
+
+        store = FlakyStore()
+        with patch("main._sleep_or_stop", new=AsyncMock()):
+            state = await main._load_state(store, self.stop, FakeState, lambda _e: False)
+
+        self.assertIsInstance(state, FakeState)
+        self.assertEqual(store.calls, 2)
+
+    async def test_load_state_stops_retrying_after_shutdown(self):
+        class OfflineStore:
+            def __init__(self):
+                self.calls = 0
+
+            async def load(self):
+                self.calls += 1
+                raise TimeoutError("storage unavailable")
+
+        store = OfflineStore()
+
+        async def stop_after_wait(stop, _seconds):
+            stop.set()
+
+        with patch("main._sleep_or_stop", new=AsyncMock(side_effect=stop_after_wait)):
+            state = await main._load_state(store, self.stop, FakeState, lambda _e: False)
+
+        self.assertIsNone(state)
+        self.assertEqual(store.calls, 1)
 
     async def test_dead_session_during_startup_also_cleans_up(self):
         FakeGuard.failure = SessionDead("session revoked")
