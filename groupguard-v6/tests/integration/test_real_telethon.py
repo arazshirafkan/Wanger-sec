@@ -240,6 +240,73 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
 
         self.assertIsNone(events.Album.build(update))
 
+    def test_real_chat_action_builder_detects_joined_by_link(self):
+        message = types.MessageService(
+            id=15,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            action=types.MessageActionChatJoinedByLink(inviter_id=77),
+        )
+        update = types.UpdateNewMessage(message=message, pts=7, pts_count=1)
+
+        event = events.ChatAction.build(update)
+
+        self.assertIsNotNone(event)
+        self.assertTrue(event.user_joined)
+        self.assertFalse(event.user_added)
+        self.assertEqual(event.chat_id, -42)
+        self.assertEqual(event.user_id, 99)
+        self.assertIs(event.action_message, message)
+
+    def test_real_chat_action_builder_distinguishes_added_user_from_join(self):
+        message = types.MessageService(
+            id=16,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=77),
+            date=datetime.now(timezone.utc),
+            action=types.MessageActionChatAddUser(users=[99]),
+        )
+        update = types.UpdateNewMessage(message=message, pts=8, pts_count=1)
+
+        event = events.ChatAction.build(update)
+
+        self.assertIsNotNone(event)
+        self.assertTrue(event.user_added)
+        self.assertFalse(event.user_joined)
+        self.assertEqual(event.user_id, 99)
+        self.assertEqual(event.chat_id, -42)
+
+    def test_real_chat_action_builder_distinguishes_leave_from_kick(self):
+        kicked_message = types.MessageService(
+            id=17,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=77),
+            date=datetime.now(timezone.utc),
+            action=types.MessageActionChatDeleteUser(user_id=99),
+        )
+        left_message = types.MessageService(
+            id=18,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            action=types.MessageActionChatDeleteUser(user_id=99),
+        )
+
+        kicked = events.ChatAction.build(
+            types.UpdateNewMessage(message=kicked_message, pts=9, pts_count=1)
+        )
+        left = events.ChatAction.build(
+            types.UpdateNewMessage(message=left_message, pts=10, pts_count=1)
+        )
+
+        self.assertTrue(kicked.user_kicked)
+        self.assertFalse(kicked.user_left)
+        self.assertEqual(kicked.user_id, 99)
+        self.assertTrue(left.user_left)
+        self.assertFalse(left.user_kicked)
+        self.assertEqual(left.user_id, 99)
+
 
 if __name__ == "__main__":
     unittest.main()
