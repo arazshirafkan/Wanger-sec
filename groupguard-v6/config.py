@@ -17,6 +17,7 @@ class ConfigError(Exception):
 AD_RULE_NAMES = {"url", "mention", "forward"}
 FEATURE_NAMES = set(FEATURES)
 COPY_MODES = ("forward", "copy")
+TEST_DC2_IP = "149.154.167.40"
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -79,6 +80,16 @@ def _names(name: str, allowed: set, default: str) -> FrozenSet[str]:
     return frozenset(items)
 
 
+def _enabled(name: str, default: bool = False) -> bool:
+    raw = _get(name, "true" if default else "false")
+    value = raw.lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"مقدار {name} باید true یا false باشد.")
+
+
 @dataclass(frozen=True)
 class Config:
     api_id: int
@@ -100,29 +111,34 @@ class Config:
     hide_source: bool
     log_level: str
     # ---- added in version 2 (all have a default, so older code keeps working)
-    cas_api_key: str = ""                  # CAS_API_KEY; without it the CAS check is unavailable
+    cas_api_key: str = ""
     cas_timeout: int = 6
-    max_emoji: int = 15                    # "signals": more than this many emoji in one message
-    max_mentions: int = 3                  # ... more than this many @mentions
-    max_links: int = 2                     # ... more than this many links
-    spaced_run: int = 5                    # ... this many one-letter words in a row
-    newbie_minutes: int = 10               # a new member may not post a bare photo/file for this long
-    similarity: int = 65                   # percent; a message this similar to a marked spam is removed
-    max_samples: int = 200                 # marked spam texts kept per group
+    max_emoji: int = 15
+    max_mentions: int = 3
+    max_links: int = 2
+    spaced_run: int = 5
+    newbie_minutes: int = 10
+    similarity: int = 65
+    max_samples: int = 200
     banned_scripts: FrozenSet[str] = frozenset({"cyrillic", "cjk"})
-    alphabet_min: int = 3                  # letters of a banned alphabet that make a message "foreign"
-    report_threshold: int = 3              # members who must report a message before it is removed
-    welcome_ttl: int = 60                  # seconds a welcome message stays
-    dedup_hours: int = 24                  # same post is not sent twice to a channel within this time (0 = off)
-    copy_mode: str = "forward"             # "forward" or "copy" (copy = no "forwarded from")
-    joinreq_poll: int = 120                # seconds between looks at pending join requests (0 = off)
-    timezone: str = "Asia/Tehran"          # clock of the weekly timer posts (changeable with /tz)
+    alphabet_min: int = 3
+    report_threshold: int = 3
+    welcome_ttl: int = 60
+    dedup_hours: int = 24
+    copy_mode: str = "forward"
+    joinreq_poll: int = 120
+    timezone: str = "Asia/Tehran"
     # ---- added in version 5
-    dedup_file_days: int = 90              # the same picture/file is not posted twice in a channel within this many days
-    dedup_similar: int = 85                # percent: two long texts this much alike are the same post (0 = off)
-    dedup_scan: int = 1000                 # latest posts of a destination read at the start to know what it holds (0 = off)
-    publish_gap: float = 4.0               # seconds between two posts into the same channel
-    fill_per_day: int = 100                # posts a day of a new "fill" job (changeable per job)
+    dedup_file_days: int = 90
+    dedup_similar: int = 85
+    dedup_scan: int = 1000
+    publish_gap: float = 4.0
+    fill_per_day: int = 100
+    # ---- isolated Telegram Test DC support; disabled unless explicitly enabled
+    telegram_test_mode: bool = False
+    test_dc_id: int = 2
+    test_dc_ip: str = TEST_DC2_IP
+    test_dc_port: int = 80
 
 
 def _similar_percent() -> int:
@@ -135,11 +151,29 @@ def _similar_percent() -> int:
 def load_config() -> Config:
     load_dotenv()
     api_hash = _get("API_HASH")
-    session = _get("TG_SESSION")
     if not api_hash:
         raise ConfigError("متغیر API_HASH تنظیم نشده است.")
-    if not session:
-        raise ConfigError("متغیر TG_SESSION تنظیم نشده است (با make_session.py بساز).")
+
+    test_mode = _enabled("TELEGRAM_TEST_MODE", default=False)
+    if test_mode:
+        session = _get("TG_TEST_SESSION")
+        if not session:
+            raise ConfigError("TELEGRAM_TEST_MODE روشن است اما TG_TEST_SESSION تنظیم نشده است؛ Session آزمایشی مستقل لازم است.")
+        test_dc_id = _int("TEST_DC_ID", default=2, minimum=1)
+        if test_dc_id != 2:
+            raise ConfigError("در حال حاضر فقط TEST_DC_ID=2 پشتیبانی می‌شود.")
+        test_dc_ip = _get("TEST_DC_IP", TEST_DC2_IP)
+        if test_dc_ip != TEST_DC2_IP:
+            raise ConfigError(f"برای Test DC2، مقدار TEST_DC_IP باید {TEST_DC2_IP} باشد.")
+        test_dc_port = _int("TEST_DC_PORT", default=80, minimum=1)
+        if test_dc_port not in (80, 443):
+            raise ConfigError("TEST_DC_PORT باید 80 یا 443 باشد.")
+    else:
+        session = _get("TG_SESSION")
+        if not session:
+            raise ConfigError("متغیر TG_SESSION تنظیم نشده است (با make_session.py بساز).")
+        test_dc_id, test_dc_ip, test_dc_port = 2, TEST_DC2_IP, 80
+
     backend = (_get("STATE_BACKEND", "telegram") or "").lower()
     if backend not in ("telegram", "file"):
         raise ConfigError("STATE_BACKEND باید telegram یا file باشد.")
@@ -195,4 +229,8 @@ def load_config() -> Config:
         dedup_scan=min(_int("DEDUP_SCAN", default=1000), 3000),
         publish_gap=_float("PUBLISH_GAP", 4.0, 0.0, 60.0),
         fill_per_day=min(_int("FILL_PER_DAY", default=100, minimum=1), 1000),
+        telegram_test_mode=test_mode,
+        test_dc_id=test_dc_id,
+        test_dc_ip=test_dc_ip,
+        test_dc_port=test_dc_port,
     )
