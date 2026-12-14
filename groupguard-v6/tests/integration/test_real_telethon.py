@@ -451,5 +451,120 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         )
 
 
+    def test_real_album_hack_aggregates_separate_updates_before_dispatch(self):
+        async def exercise():
+            client = TelegramClient(
+                StringSession(),
+                api_id=12345,
+                api_hash="0123456789abcdef0123456789abcdef",
+                connection_retries=0,
+            )
+            dispatched = []
+
+            async def capture_dispatch(event):
+                dispatched.append(event)
+
+            # Exercise Telethon's real AlbumHack timer and aggregation logic,
+            # while replacing only the final client dispatch side effect.
+            client._dispatch_event = capture_dispatch
+            peer = types.PeerChat(chat_id=42)
+            first = types.Message(
+                id=22,
+                peer_id=peer,
+                from_id=types.PeerUser(user_id=99),
+                date=datetime.now(timezone.utc),
+                message="",
+                grouped_id=7654323,
+            )
+            second = types.Message(
+                id=23,
+                peer_id=peer,
+                from_id=types.PeerUser(user_id=99),
+                date=datetime.now(timezone.utc),
+                message="caption from a later update",
+                grouped_id=7654323,
+            )
+            first_update = types.UpdateNewMessage(
+                message=first, pts=17, pts_count=1
+            )
+            second_update = types.UpdateNewMessage(
+                message=second, pts=18, pts_count=1
+            )
+
+            with patch("telethon.events.album._HACK_DELAY", 0):
+                first_event = events.Album.build(first_update)
+                self.assertIsNotNone(first_event)
+                self.assertEqual(len(first_event.messages), 1)
+                first_event._entities = {}
+                first_event._set_client(client)
+
+                second_event = events.Album.build(second_update)
+                self.assertIsNotNone(second_event)
+                self.assertEqual(len(second_event.messages), 1)
+                second_event._entities = {}
+                second_event._set_client(client)
+
+                # Let the scheduled AlbumHack delivery task run.
+                await asyncio.sleep(0)
+
+            self.assertEqual(len(dispatched), 1)
+            album = dispatched[0]
+            self.assertEqual([message.id for message in album.messages], [22, 23])
+            self.assertEqual(album.grouped_id, 7654323)
+            self.assertEqual(album.chat_id, -42)
+            self.assertEqual(album.sender_id, 99)
+            self.assertEqual(album.raw_text, "caption from a later update")
+
+        asyncio.run(exercise())
+
+    def test_real_album_hack_keeps_different_grouped_ids_separate(self):
+        async def exercise():
+            client = TelegramClient(
+                StringSession(),
+                api_id=12345,
+                api_hash="0123456789abcdef0123456789abcdef",
+                connection_retries=0,
+            )
+            dispatched = []
+
+            async def capture_dispatch(event):
+                dispatched.append(event)
+
+            client._dispatch_event = capture_dispatch
+            peer = types.PeerChat(chat_id=42)
+
+            with patch("telethon.events.album._HACK_DELAY", 0):
+                for message_id, grouped_id in ((24, 7654324), (25, 7654325)):
+                    message = types.Message(
+                        id=message_id,
+                        peer_id=peer,
+                        from_id=types.PeerUser(user_id=99),
+                        date=datetime.now(timezone.utc),
+                        message=f"album {grouped_id}",
+                        grouped_id=grouped_id,
+                    )
+                    update = types.UpdateNewMessage(
+                        message=message, pts=message_id, pts_count=1
+                    )
+                    event = events.Album.build(update)
+                    self.assertIsNotNone(event)
+                    event._entities = {}
+                    event._set_client(client)
+
+                await asyncio.sleep(0)
+
+            self.assertEqual(len(dispatched), 2)
+            self.assertEqual(
+                {event.grouped_id for event in dispatched},
+                {7654324, 7654325},
+            )
+            self.assertEqual(
+                sorted(message.id for event in dispatched for message in event.messages),
+                [24, 25],
+            )
+
+        asyncio.run(exercise())
+
+
 if __name__ == "__main__":
     unittest.main()
