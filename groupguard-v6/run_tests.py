@@ -1,7 +1,8 @@
-"""Runs every test of the project one after the other:   python run_tests.py
+"""Runs the project's offline unit, behaviour and real-Telethon integration tests.
 
-None of them touches the network or a real Telegram account (a tiny fake Telethon is used), so they
-check the bot's own logic - not that Telegram accepts every call. Try the bot in a test group first.
+The behaviour suite uses a fake client for deterministic edge cases. The separate
+integration suite uses the installed Telethon package and real TL objects, without
+connecting to Telegram or requiring API credentials.
 """
 import os
 import subprocess
@@ -11,6 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 STEPS = [
     ("pure logic (state, commands, spam detectors ...)", [PY, "-m", "unittest", "discover", "-s", "tests"]),
+    ("real Telethon integration (offline TL objects, requests, event builders, client)",
+     [PY, "tests/integration/test_real_telethon.py"]),
     ("bot behaviour: roles, activation, forwarding", [PY, "tests/behaviour/test_behaviour.py"]),
     ("bot behaviour: security features", [PY, "tests/behaviour/test_features.py"]),
     ("bot behaviour: publishing, robots, copy mode", [PY, "tests/behaviour/test_publishing.py"]),
