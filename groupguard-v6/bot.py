@@ -135,10 +135,26 @@ class GroupGuard(ModerationMixin, GroupCommandsMixin, DeliveryMixin, ControlMixi
             except Exception as e:
                 log.warning("final state save failed: %s", e)
 
-    def _spawn(self, coro) -> None:
+    def _task_done(self, task: asyncio.Task) -> None:
+        """Retrieve and log failures from background tasks instead of silently losing them."""
+        self._bg.discard(task)
+        if task.cancelled():
+            return
+        try:
+            exc = task.exception()
+        except asyncio.CancelledError:
+            return
+        if exc is not None:
+            log.error(
+                "background task failed",
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+
+    def _spawn(self, coro) -> asyncio.Task:
         t = asyncio.ensure_future(coro)
         self._bg.add(t)
-        t.add_done_callback(self._bg.discard)
+        t.add_done_callback(self._task_done)
+        return t
 
     async def _saver(self) -> None:
         while True:
