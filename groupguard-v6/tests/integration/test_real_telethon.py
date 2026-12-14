@@ -39,7 +39,7 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         builder = events.NewMessage(chats=[-1000000123456], incoming=True)
 
         self.assertIsInstance(builder, events.NewMessage)
-        self.assertEqual(builder.chats, {-1000000123456})
+        self.assertEqual(builder.chats, [-1000000123456])
         self.assertTrue(builder.incoming)
 
     def test_real_client_can_be_constructed_without_network_access(self):
