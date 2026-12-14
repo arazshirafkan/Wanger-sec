@@ -155,6 +155,8 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
     try:
         await guard.start()
     except Exception as e:
+        # start() may have registered handlers or spawned only some workers before
+        # failing. Always unwind that partial startup before returning or retrying.
         try:
             await guard.shutdown()
         finally:
