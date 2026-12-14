@@ -29,7 +29,12 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertEqual(marked_id, -1000000123456)
         raw_id, resolved_peer = utils.resolve_id(marked_id)
         self.assertEqual(raw_id, 123456)
-        self.assertIsInstance(resolved_peer, types.PeerChannel)
+        # Telethon may expose generated TL classes through separately loaded
+        # module objects; validate the concrete TL type and payload rather than
+        # relying on Python class-object identity across those module objects.
+        self.assertEqual(type(resolved_peer).__name__, "PeerChannel")
+        self.assertEqual(type(resolved_peer).__module__, types.PeerChannel.__module__)
+        self.assertEqual(resolved_peer.channel_id, 123456)
 
     def test_real_channel_request_is_a_serializable_tl_object(self):
         request = functions.channels.GetFullChannelRequest(
@@ -37,7 +42,10 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         )
 
         self.assertIsInstance(request, TLObject)
-        self.assertTrue(request.to_bytes())
+        serialized = bytes(request)
+        self.assertTrue(serialized)
+        self.assertEqual(int.from_bytes(serialized[:4], "little"), request.CONSTRUCTOR_ID)
+
         self.assertEqual(request.channel.channel_id, 123456)
 
     def test_real_event_builder_accepts_telegram_peer_filters(self):
