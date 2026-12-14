@@ -94,6 +94,47 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertEqual(event.raw_text, "channel post from a real TL object")
         self.assertTrue(event.message.post)
 
+    def test_real_outgoing_update_preserves_direction_and_builder_filters(self):
+        message = types.Message(
+            id=9,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="outgoing group message from a real TL object",
+            out=True,
+        )
+        update = types.UpdateNewMessage(message=message, pts=3, pts_count=1)
+
+        incoming_event = events.NewMessage(incoming=True).build(update)
+        outgoing_event = events.NewMessage(outgoing=True).build(update)
+
+        self.assertIsNotNone(incoming_event)
+        self.assertIsNotNone(outgoing_event)
+        self.assertTrue(outgoing_event.out)
+        self.assertEqual(outgoing_event.chat_id, -42)
+        self.assertEqual(outgoing_event.raw_text, "outgoing group message from a real TL object")
+        self.assertIsNone(events.NewMessage(incoming=True).filter(outgoing_event))
+        self.assertIsNotNone(events.NewMessage(outgoing=True).filter(outgoing_event))
+
+    def test_real_edited_group_update_builds_a_message_edited_event(self):
+        message = types.Message(
+            id=10,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="edited group message from a real TL object",
+        )
+        update = types.UpdateEditMessage(message=message, pts=4, pts_count=1)
+
+        event = events.MessageEdited().build(update)
+
+        self.assertIsNotNone(event)
+        self.assertIs(event.message, message)
+        self.assertEqual(event.chat_id, -42)
+        self.assertEqual(event.sender_id, 99)
+        self.assertEqual(event.raw_text, "edited group message from a real TL object")
+        self.assertFalse(event.out)
+
     def test_groupguard_modules_import_against_real_telethon(self):
         import bot
         import config
