@@ -92,7 +92,7 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
     from store import FileStore, TelegramStore
 
     def dead(e: BaseException) -> None:
-        session_name = "TG_TEST_SESSION" if cfg.telegram_test_mode else "TG_SESSION"
+        session_name = "TG_TEST_SESSION" if getattr(cfg, "telegram_test_mode", False) else "TG_SESSION"
         log.error(
             "the Telegram session is not usable (%s). Create a new %s with the "
             "appropriate session helper, put it in the environment variables and redeploy.",
