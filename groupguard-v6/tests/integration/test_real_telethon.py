@@ -345,6 +345,111 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertTrue(new_event.message.post)
         self.assertTrue(edited_event.message.post)
 
+    def test_real_telethon_group_events_reach_groupguard_message_and_edit_routes(self):
+        import bot
+
+        peer = types.PeerChat(chat_id=42)
+        message = types.Message(
+            id=20,
+            peer_id=peer,
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="group route integration",
+        )
+        edited_message = types.Message(
+            id=20,
+            peer_id=peer,
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="edited group route integration",
+            edit_date=datetime.now(timezone.utc),
+        )
+        new_event = events.NewMessage(incoming=True).build(
+            types.UpdateNewMessage(message=message, pts=13, pts_count=1)
+        )
+        edited_event = events.MessageEdited().build(
+            types.UpdateEditMessage(message=edited_message, pts=14, pts_count=1)
+        )
+
+        calls = []
+        guard = bot.GroupGuard.__new__(bot.GroupGuard)
+        guard.state = type("StateStub", (), {"sources": set()})()
+
+        async def group_handler(event, edited=False):
+            calls.append(("group", edited, event.raw_text))
+
+        guard._group = group_handler
+
+        async def exercise():
+            await guard.on_message(new_event)
+            await guard.on_edit(edited_event)
+
+        asyncio.run(exercise())
+
+        self.assertEqual(
+            calls,
+            [
+                ("group", False, "group route integration"),
+                ("group", True, "edited group route integration"),
+            ],
+        )
+
+    def test_real_telethon_channel_events_reach_groupguard_channel_routes(self):
+        import bot
+
+        channel_id = 123456
+        peer = types.PeerChannel(channel_id=channel_id)
+        message = types.Message(
+            id=21,
+            peer_id=peer,
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="channel route integration",
+            post=True,
+        )
+        edited_message = types.Message(
+            id=21,
+            peer_id=peer,
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="edited channel route integration",
+            post=True,
+            edit_date=datetime.now(timezone.utc),
+        )
+        new_event = events.NewMessage(incoming=True).build(
+            types.UpdateNewChannelMessage(message=message, pts=15, pts_count=1)
+        )
+        edited_event = events.MessageEdited().build(
+            types.UpdateEditChannelMessage(message=edited_message, pts=16, pts_count=1)
+        )
+
+        calls = []
+        guard = bot.GroupGuard.__new__(bot.GroupGuard)
+        guard.state = type("StateStub", (), {"sources": {new_event.chat_id}})()
+
+        async def channel_handler(event):
+            calls.append(("channel", event.chat_id, event.raw_text))
+
+        async def edit_sync(chat_id, edited):
+            calls.append(("edit", chat_id, edited.message))
+
+        guard._channel = channel_handler
+        guard._edit_sync = edit_sync
+
+        async def exercise():
+            await guard.on_message(new_event)
+            await guard.on_edit(edited_event)
+
+        asyncio.run(exercise())
+
+        self.assertEqual(
+            calls,
+            [
+                ("channel", -1000000123456, "channel route integration"),
+                ("edit", -1000000123456, "edited channel route integration"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
