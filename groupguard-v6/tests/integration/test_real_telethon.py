@@ -29,12 +29,11 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertEqual(marked_id, -1000000123456)
         raw_id, resolved_peer = utils.resolve_id(marked_id)
         self.assertEqual(raw_id, 123456)
-        # Telethon may expose generated TL classes through separately loaded
-        # module objects; validate the concrete TL type and payload rather than
-        # relying on Python class-object identity across those module objects.
-        self.assertEqual(type(resolved_peer).__name__, "PeerChannel")
-        self.assertEqual(type(resolved_peer).__module__, types.PeerChannel.__module__)
-        self.assertEqual(resolved_peer.channel_id, 123456)
+        # resolve_id returns the peer class, not an instance of that class.
+        self.assertEqual(resolved_peer.__name__, "PeerChannel")
+        self.assertEqual(resolved_peer.__module__, types.PeerChannel.__module__)
+        resolved = resolved_peer(channel_id=raw_id)
+        self.assertEqual(resolved.channel_id, 123456)
 
     def test_real_channel_request_is_a_serializable_tl_object(self):
         request = functions.channels.GetFullChannelRequest(
