@@ -189,9 +189,15 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
                     raise TimeoutError("temporary storage outage")
                 return '{"groups": {}, "admins": {}}'
 
+        class ParsingState:
+            @classmethod
+            def from_json(cls, raw):
+                self.assertEqual(raw, '{"groups": {}, "admins": {}}')
+                return FakeState()
+
         store = FlakyStore()
         with patch("main._sleep_or_stop", new=AsyncMock()):
-            state = await main._load_state(store, self.stop, FakeState, lambda _e: False)
+            state = await main._load_state(store, self.stop, ParsingState, lambda _e: False)
 
         self.assertIsInstance(state, FakeState)
         self.assertEqual(store.calls, 2)
