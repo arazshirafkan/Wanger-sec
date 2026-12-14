@@ -133,8 +133,7 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
         # start() may have registered handlers or spawned only some workers before
         # failing. Always unwind that partial startup before returning or retrying.
         try:
-            if not guard_shutdown:
-                await guard.shutdown()
+            await guard.shutdown()
         finally:
             await _disconnect_quietly(client)
         if is_session_dead(e):
@@ -183,7 +182,9 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
     finally:
         log.info("shutting down")
         try:
-            await guard.shutdown()
+            if not guard_shutdown:
+                await guard.shutdown()
+                guard_shutdown = True
         finally:
             await _disconnect_quietly(client)
 
