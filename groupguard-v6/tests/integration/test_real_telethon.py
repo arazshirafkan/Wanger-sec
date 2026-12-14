@@ -6,6 +6,7 @@ Telegram and require no API credentials or user session.
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, ROOT)
@@ -53,6 +54,45 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertIsInstance(builder, events.NewMessage)
         self.assertEqual(builder.chats, [-1000000123456])
         self.assertTrue(builder.incoming)
+
+    def test_real_group_update_builds_a_usable_new_message_event(self):
+        message = types.Message(
+            id=7,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="group message from a real TL object",
+        )
+        update = types.UpdateNewMessage(message=message, pts=1, pts_count=1)
+
+        event = events.NewMessage(incoming=True).build(update)
+
+        self.assertIsNotNone(event)
+        self.assertIs(event.message, message)
+        self.assertEqual(event.chat_id, -42)
+        self.assertEqual(event.sender_id, 99)
+        self.assertEqual(event.raw_text, "group message from a real TL object")
+        self.assertFalse(event.out)
+
+    def test_real_channel_post_update_builds_a_usable_new_message_event(self):
+        message = types.Message(
+            id=8,
+            peer_id=types.PeerChannel(channel_id=123456),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="channel post from a real TL object",
+            post=True,
+        )
+        update = types.UpdateNewChannelMessage(message=message, pts=2, pts_count=1)
+
+        event = events.NewMessage(incoming=True).build(update)
+
+        self.assertIsNotNone(event)
+        self.assertIs(event.message, message)
+        self.assertEqual(event.chat_id, -1000000123456)
+        self.assertEqual(event.sender_id, 99)
+        self.assertEqual(event.raw_text, "channel post from a real TL object")
+        self.assertTrue(event.message.post)
 
     def test_groupguard_modules_import_against_real_telethon(self):
         import bot
