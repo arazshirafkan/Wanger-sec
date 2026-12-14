@@ -75,6 +75,7 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
             state_file="unused.json",
         )
         telethon = types.ModuleType("telethon")
+        telethon.__path__ = []
         telethon.TelegramClient = lambda *args, **kwargs: self.client
         sessions = types.ModuleType("telethon.sessions")
         sessions.StringSession = lambda value: value
