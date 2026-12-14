@@ -38,7 +38,7 @@ STEPS = [
 def main() -> int:
     failed = 0
     for index, (name, cmd) in enumerate(STEPS, start=1):
-        print(f"\\n[{index}/{len(STEPS)}] START: {name}", flush=True)
+        print(f"\n[{index}/{len(STEPS)}] START: {name}", flush=True)
         try:
             done = subprocess.run(
                 cmd,
@@ -61,9 +61,9 @@ def main() -> int:
             print(f"FAIL: {name} (exit code {done.returncode})", flush=True)
 
     print(
-        "\\nALL TEST GROUPS PASSED"
+        "\nALL TEST GROUPS PASSED"
         if not failed
-        else f"\\n{failed} test group(s) failed or timed out",
+        else f"\n{failed} test group(s) failed or timed out",
         flush=True,
     )
     return 1 if failed else 0
