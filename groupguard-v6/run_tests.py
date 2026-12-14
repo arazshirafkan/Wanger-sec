@@ -1,8 +1,7 @@
 """Runs the project's offline unit, behaviour and real-Telethon integration tests.
 
-The behaviour suite uses a fake client for deterministic edge cases. The separate
-integration suite uses the installed Telethon package and real TL objects, without
-connecting to Telegram or requiring API credentials.
+Each group streams output directly to CI and has a finite timeout so a stuck test
+cannot leave the workflow running indefinitely.
 """
 import os
 import subprocess
@@ -10,6 +9,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
+STEP_TIMEOUT_SECONDS = 300
 STEPS = [
     ("pure logic (state, commands, spam detectors ...)", [PY, "-m", "unittest", "discover", "-s", "tests"]),
     ("real Telethon integration (offline TL objects, requests, event builders, client)",
@@ -37,17 +37,35 @@ STEPS = [
 
 def main() -> int:
     failed = 0
-    for name, cmd in STEPS:
-        done = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True)
-        output = (done.stdout + done.stderr).strip().splitlines()
-        summary = next((ln for ln in reversed(output) if ln.startswith(("OK", "FAILED", "ok:"))), "")
+    for index, (name, cmd) in enumerate(STEPS, start=1):
+        print(f"\\n[{index}/{len(STEPS)}] START: {name}", flush=True)
+        try:
+            done = subprocess.run(
+                cmd,
+                cwd=HERE,
+                timeout=STEP_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            failed += 1
+            print(
+                f"TIMEOUT: {name} exceeded {STEP_TIMEOUT_SECONDS} seconds.",
+                flush=True,
+            )
+            continue
+
         if done.returncode == 0:
-            print(f"  ok      {name}  {summary}")
+            print(f"PASS: {name}", flush=True)
         else:
             failed += 1
-            print(f"  FAILED  {name}")
-            print("\n".join("      " + ln for ln in output[-25:]))
-    print("\nall tests passed" if not failed else f"\n{failed} group(s) of tests FAILED")
+            print(f"FAIL: {name} (exit code {done.returncode})", flush=True)
+
+    print(
+        "\\nALL TEST GROUPS PASSED"
+        if not failed
+        else f"\\n{failed} test group(s) failed or timed out",
+        flush=True,
+    )
     return 1 if failed else 0
 
 
