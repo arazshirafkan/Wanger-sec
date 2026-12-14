@@ -21,6 +21,7 @@ STEPS = [
     ("bot behaviour: «پر کردن» (filling a channel with old content)", [PY, "tests/behaviour/test_fill.py"]),
     ("bot behaviour: the «group admins» switch (!مدیران)", [PY, "tests/behaviour/test_gadmins.py"]),
     ("bot-admin claim codes: private-only and exposed-code revocation", [PY, "tests/behaviour/test_claim.py"]),
+    ("bounded router and press queues under backpressure", [PY, "tests/behaviour/test_queue_backpressure.py"]),
     ("background task supervision and failure logging", [PY, "tests/behaviour/test_task_supervision.py"]),
     ("bot behaviour: version 6 delivery (queues, hold, quiet hours, digest, copies, catching up ...)",
      [PY, "tests/behaviour/test_delivery.py"]),
