@@ -71,7 +71,9 @@ class FakeGuard:
 
 
 class FakeState:
-    pass
+    def __init__(self):
+        self.groups = {}
+        self.admins = {}
 
 
 class FakeStore:
