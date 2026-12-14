@@ -111,29 +111,29 @@ class Config:
     hide_source: bool
     log_level: str
     # ---- added in version 2 (all have a default, so older code keeps working)
-    cas_api_key: str = ""
+    cas_api_key: str = ""                  # CAS_API_KEY; without it the CAS check is unavailable
     cas_timeout: int = 6
-    max_emoji: int = 15
-    max_mentions: int = 3
-    max_links: int = 2
-    spaced_run: int = 5
-    newbie_minutes: int = 10
-    similarity: int = 65
-    max_samples: int = 200
+    max_emoji: int = 15                    # "signals": more than this many emoji in one message
+    max_mentions: int = 3                  # ... more than this many @mentions
+    max_links: int = 2                     # ... more than this many links
+    spaced_run: int = 5                    # ... this many one-letter words in a row
+    newbie_minutes: int = 10               # a new member may not post a bare photo/file for this long
+    similarity: int = 65                   # percent; a message this similar to a marked spam is removed
+    max_samples: int = 200                 # marked spam texts kept per group
     banned_scripts: FrozenSet[str] = frozenset({"cyrillic", "cjk"})
-    alphabet_min: int = 3
-    report_threshold: int = 3
-    welcome_ttl: int = 60
-    dedup_hours: int = 24
-    copy_mode: str = "forward"
-    joinreq_poll: int = 120
-    timezone: str = "Asia/Tehran"
+    alphabet_min: int = 3                  # letters of a banned alphabet that make a message "foreign"
+    report_threshold: int = 3              # members who must report a message before it is removed
+    welcome_ttl: int = 60                  # seconds a welcome message stays
+    dedup_hours: int = 24                  # same post is not sent twice to a channel within this time (0 = off)
+    copy_mode: str = "forward"             # "forward" or "copy" (copy = no "forwarded from")
+    joinreq_poll: int = 120                # seconds between looks at pending join requests (0 = off)
+    timezone: str = "Asia/Tehran"          # clock of the weekly timer posts (changeable with /tz)
     # ---- added in version 5
-    dedup_file_days: int = 90
-    dedup_similar: int = 85
-    dedup_scan: int = 1000
-    publish_gap: float = 4.0
-    fill_per_day: int = 100
+    dedup_file_days: int = 90              # the same picture/file is not posted twice in a channel within this many days
+    dedup_similar: int = 85                # percent: two long texts this much alike are the same post (0 = off)
+    dedup_scan: int = 1000                 # latest posts of a destination read at the start to know what it holds
+    publish_gap: float = 4.0               # seconds between two posts into the same channel
+    fill_per_day: int = 100                # posts a day of a new "fill" job (changeable per job)
     # ---- isolated Telegram Test DC support; disabled unless explicitly enabled
     telegram_test_mode: bool = False
     test_dc_id: int = 2
