@@ -131,7 +131,7 @@ class Config:
     # ---- added in version 5
     dedup_file_days: int = 90              # the same picture/file is not posted twice in a channel within this many days
     dedup_similar: int = 85                # percent: two long texts this much alike are the same post (0 = off)
-    dedup_scan: int = 1000                 # latest posts of a destination read at the start to know what it holds
+    dedup_scan: int = 1000                 # latest posts of a destination read at the start to know what it holds (0 = off)
     publish_gap: float = 4.0               # seconds between two posts into the same channel
     fill_per_day: int = 100                # posts a day of a new "fill" job (changeable per job)
     # ---- isolated Telegram Test DC support; disabled unless explicitly enabled
