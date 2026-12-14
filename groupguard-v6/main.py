@@ -12,6 +12,23 @@ from health import Health, start_server
 log = logging.getLogger("groupguard")
 
 
+def _create_telegram_client(cfg, TelegramClient, StringSession):
+    """Build a client and select its DC before connecting.
+
+    Test mode uses only TG_TEST_SESSION and the explicit Test DC endpoint.
+    Production keeps the original TG_SESSION path unchanged.
+    """
+    client = TelegramClient(
+        StringSession(cfg.session),
+        cfg.api_id,
+        cfg.api_hash,
+        flood_sleep_threshold=120,
+    )
+    if getattr(cfg, "telegram_test_mode", False):
+        client.session.set_dc(cfg.test_dc_id, cfg.test_dc_ip, cfg.test_dc_port)
+    return client
+
+
 async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:
     try:
         await asyncio.wait_for(stop.wait(), timeout=seconds)
@@ -75,17 +92,25 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
     from store import FileStore, TelegramStore
 
     def dead(e: BaseException) -> None:
-        log.error("the Telegram session is not usable (%s). Create a new TG_SESSION with "
-                  "make_session.py, put it in the environment variables and redeploy.", type(e).__name__)
+        session_name = "TG_TEST_SESSION" if getattr(cfg, "telegram_test_mode", False) else "TG_SESSION"
+        log.error(
+            "the Telegram session is not usable (%s). Create a new %s with the "
+            "appropriate session helper, put it in the environment variables and redeploy.",
+            type(e).__name__,
+            session_name,
+        )
         health.set("session_invalid", type(e).__name__)
 
     try:
-        client = TelegramClient(StringSession(cfg.session), cfg.api_id, cfg.api_hash,
-                                flood_sleep_threshold=120)
-    except Exception as e:  # e.g. the string is malformed
+        client = _create_telegram_client(cfg, TelegramClient, StringSession)
+    except Exception as e:
         dead(e)
         await stop.wait()
         return
+
+    if getattr(cfg, "telegram_test_mode", False):
+        log.warning("TELEGRAM TEST MODE enabled: connecting only to Test DC%d at %s:%s",
+                    cfg.test_dc_id, cfg.test_dc_ip, cfg.test_dc_port)
 
     # ---- connect (retry on network trouble, give up on a dead session)
     delay = 10

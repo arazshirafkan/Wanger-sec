@@ -17,6 +17,7 @@ class ConfigError(Exception):
 AD_RULE_NAMES = {"url", "mention", "forward"}
 FEATURE_NAMES = set(FEATURES)
 COPY_MODES = ("forward", "copy")
+TEST_DC2_IP = "149.154.167.40"
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -79,6 +80,16 @@ def _names(name: str, allowed: set, default: str) -> FrozenSet[str]:
     return frozenset(items)
 
 
+def _enabled(name: str, default: bool = False) -> bool:
+    raw = _get(name, "true" if default else "false")
+    value = raw.lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"مقدار {name} باید true یا false باشد.")
+
+
 @dataclass(frozen=True)
 class Config:
     api_id: int
@@ -123,6 +134,11 @@ class Config:
     dedup_scan: int = 1000                 # latest posts of a destination read at the start to know what it holds (0 = off)
     publish_gap: float = 4.0               # seconds between two posts into the same channel
     fill_per_day: int = 100                # posts a day of a new "fill" job (changeable per job)
+    # ---- isolated Telegram Test DC support; disabled unless explicitly enabled
+    telegram_test_mode: bool = False
+    test_dc_id: int = 2
+    test_dc_ip: str = TEST_DC2_IP
+    test_dc_port: int = 80
 
 
 def _similar_percent() -> int:
@@ -135,11 +151,29 @@ def _similar_percent() -> int:
 def load_config() -> Config:
     load_dotenv()
     api_hash = _get("API_HASH")
-    session = _get("TG_SESSION")
     if not api_hash:
         raise ConfigError("متغیر API_HASH تنظیم نشده است.")
-    if not session:
-        raise ConfigError("متغیر TG_SESSION تنظیم نشده است (با make_session.py بساز).")
+
+    test_mode = _enabled("TELEGRAM_TEST_MODE", default=False)
+    if test_mode:
+        session = _get("TG_TEST_SESSION")
+        if not session:
+            raise ConfigError("TELEGRAM_TEST_MODE روشن است اما TG_TEST_SESSION تنظیم نشده است؛ Session آزمایشی مستقل لازم است.")
+        test_dc_id = _int("TEST_DC_ID", default=2, minimum=1)
+        if test_dc_id != 2:
+            raise ConfigError("در حال حاضر فقط TEST_DC_ID=2 پشتیبانی می‌شود.")
+        test_dc_ip = _get("TEST_DC_IP", TEST_DC2_IP)
+        if test_dc_ip != TEST_DC2_IP:
+            raise ConfigError(f"برای Test DC2، مقدار TEST_DC_IP باید {TEST_DC2_IP} باشد.")
+        test_dc_port = _int("TEST_DC_PORT", default=80, minimum=1)
+        if test_dc_port not in (80, 443):
+            raise ConfigError("TEST_DC_PORT باید 80 یا 443 باشد.")
+    else:
+        session = _get("TG_SESSION")
+        if not session:
+            raise ConfigError("متغیر TG_SESSION تنظیم نشده است (با make_session.py بساز).")
+        test_dc_id, test_dc_ip, test_dc_port = 2, TEST_DC2_IP, 80
+
     backend = (_get("STATE_BACKEND", "telegram") or "").lower()
     if backend not in ("telegram", "file"):
         raise ConfigError("STATE_BACKEND باید telegram یا file باشد.")
@@ -195,4 +229,8 @@ def load_config() -> Config:
         dedup_scan=min(_int("DEDUP_SCAN", default=1000), 3000),
         publish_gap=_float("PUBLISH_GAP", 4.0, 0.0, 60.0),
         fill_per_day=min(_int("FILL_PER_DAY", default=100, minimum=1), 1000),
+        telegram_test_mode=test_mode,
+        test_dc_id=test_dc_id,
+        test_dc_ip=test_dc_ip,
+        test_dc_port=test_dc_port,
     )

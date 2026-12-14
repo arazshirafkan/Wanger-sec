@@ -13,6 +13,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +35,7 @@ jobs:
   security:
     name: Dependency and secret scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out full repository history
         uses: actions/checkout@v5
