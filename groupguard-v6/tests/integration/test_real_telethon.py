@@ -177,6 +177,69 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertFalse(client.is_connected())
         self.assertIsInstance(client.session, StringSession)
 
+    def test_real_album_builder_accepts_grouped_message_updates(self):
+        message = types.Message(
+            id=11,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="first album item",
+            grouped_id=7654321,
+        )
+        update = types.UpdateNewMessage(message=message, pts=5, pts_count=1)
+
+        event = events.Album.build(update)
+
+        self.assertIsNotNone(event)
+        self.assertEqual(len(event.messages), 1)
+        self.assertIs(event.messages[0], message)
+        self.assertEqual(event.grouped_id, 7654321)
+        self.assertEqual(event.chat_id, -42)
+        self.assertEqual(event.sender_id, 99)
+
+    def test_real_album_event_preserves_all_grouped_messages_and_caption(self):
+        peer = types.PeerChannel(channel_id=123456)
+        first = types.Message(
+            id=12,
+            peer_id=peer,
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="",
+            grouped_id=7654322,
+            post=True,
+        )
+        second = types.Message(
+            id=13,
+            peer_id=peer,
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="caption on second item",
+            grouped_id=7654322,
+            post=True,
+        )
+
+        event = events.Album.Event([first, second])
+
+        self.assertEqual(len(event), 2)
+        self.assertEqual([item.id for item in event.messages], [12, 13])
+        self.assertEqual(event.grouped_id, 7654322)
+        self.assertEqual(event.chat_id, -1000000123456)
+        self.assertEqual(event.sender_id, 99)
+        self.assertEqual(event.raw_text, "caption on second item")
+        self.assertTrue(event.is_channel)
+
+    def test_real_album_builder_ignores_messages_without_grouped_id(self):
+        message = types.Message(
+            id=14,
+            peer_id=types.PeerChat(chat_id=42),
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="ordinary message",
+        )
+        update = types.UpdateNewMessage(message=message, pts=6, pts_count=1)
+
+        self.assertIsNone(events.Album.build(update))
+
 
 if __name__ == "__main__":
     unittest.main()
