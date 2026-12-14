@@ -12,6 +12,23 @@ from health import Health, start_server
 log = logging.getLogger("groupguard")
 
 
+def _create_telegram_client(cfg, TelegramClient, StringSession):
+    """Build a client and select its DC before connecting.
+
+    Test mode uses only TG_TEST_SESSION and the explicit Test DC endpoint.
+    Production keeps the original TG_SESSION path unchanged.
+    """
+    client = TelegramClient(
+        StringSession(cfg.session),
+        cfg.api_id,
+        cfg.api_hash,
+        flood_sleep_threshold=120,
+    )
+    if cfg.telegram_test_mode:
+        client.session.set_dc(cfg.test_dc_id, cfg.test_dc_ip, cfg.test_dc_port)
+    return client
+
+
 async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:
     try:
         await asyncio.wait_for(stop.wait(), timeout=seconds)
@@ -58,8 +75,6 @@ async def _load_state(store, stop, State, is_session_dead):
             log.info("state loaded: %d groups, %d admins", len(state.groups), len(state.admins))
             return state
         except Exception as e:
-            # Never replace an unreadable saved state with an empty one: the
-            # next autosave would destroy the owner's existing configuration.
             raise RuntimeError(
                 "the saved state is unreadable; refusing to start with an empty state"
             ) from e
@@ -80,12 +95,15 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
         health.set("session_invalid", type(e).__name__)
 
     try:
-        client = TelegramClient(StringSession(cfg.session), cfg.api_id, cfg.api_hash,
-                                flood_sleep_threshold=120)
-    except Exception as e:  # e.g. the string is malformed
+        client = _create_telegram_client(cfg, TelegramClient, StringSession)
+    except Exception as e:
         dead(e)
         await stop.wait()
         return
+
+    if cfg.telegram_test_mode:
+        log.warning("TELEGRAM TEST MODE enabled: connecting only to Test DC%d at %s:%s",
+                    cfg.test_dc_id, cfg.test_dc_ip, cfg.test_dc_port)
 
     # ---- connect (retry on network trouble, give up on a dead session)
     delay = 10
@@ -130,8 +148,6 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
     try:
         await guard.start()
     except Exception as e:
-        # start() may have registered handlers or spawned only some workers before
-        # failing. Always unwind that partial startup before returning or retrying.
         try:
             await guard.shutdown()
         finally:
@@ -142,7 +158,6 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
             return
         raise
 
-    # ---- run until we are told to stop; reconnect if the link drops
     guard_shutdown = False
     try:
         while not stop.is_set():
@@ -160,11 +175,9 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
                     )
                     if stopper in done:
                         break
-                    runner.result()  # raises if Telegram ended the session
+                    runner.result()
                     log.warning("disconnected from Telegram - reconnecting")
                 finally:
-                    # Do not leave an orphaned run_until_disconnected()/stop.wait()
-                    # task behind when either side of the race completes.
                     await _cancel_and_wait(runner, stopper)
             except Exception as e:
                 if is_session_dead(e):
@@ -211,12 +224,9 @@ async def amain() -> int:
         try:
             loop.add_signal_handler(sig, stop.set)
         except (NotImplementedError, RuntimeError, ValueError):
-            pass  # e.g. Windows
+            pass
 
     if cfg.startup_delay > 0:
-        # During a deploy Render starts the new instance before the old one is
-        # gone. Two logins with the same session at the same time can make
-        # Telegram revoke it, so wait until the old one has left.
         log.info("waiting %ss before connecting to Telegram", cfg.startup_delay)
         await _sleep_or_stop(stop, cfg.startup_delay)
 
@@ -227,7 +237,7 @@ async def amain() -> int:
     except Exception as e:
         log.exception("fatal error")
         health.set("error", type(e).__name__)
-        await asyncio.sleep(30)  # do not restart in a tight loop
+        await asyncio.sleep(30)
         return 1
     return 0
 
