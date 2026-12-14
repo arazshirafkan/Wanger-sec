@@ -24,7 +24,7 @@ def _create_telegram_client(cfg, TelegramClient, StringSession):
         cfg.api_hash,
         flood_sleep_threshold=120,
     )
-    if cfg.telegram_test_mode:
+    if getattr(cfg, "telegram_test_mode", False):
         client.session.set_dc(cfg.test_dc_id, cfg.test_dc_ip, cfg.test_dc_port)
     return client
 
@@ -108,7 +108,7 @@ async def run_bot(cfg, health: Health, stop: asyncio.Event) -> None:
         await stop.wait()
         return
 
-    if cfg.telegram_test_mode:
+    if getattr(cfg, "telegram_test_mode", False):
         log.warning("TELEGRAM TEST MODE enabled: connecting only to Test DC%d at %s:%s",
                     cfg.test_dc_id, cfg.test_dc_ip, cfg.test_dc_port)
 
