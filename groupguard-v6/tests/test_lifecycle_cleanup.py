@@ -60,6 +60,11 @@ class FakeState:
     pass
 
 
+class FakeStore:
+    def __init__(self, *args, **kwargs):
+        pass
+
+
 class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         FakeGuard.failure = RuntimeError("startup failed")
@@ -86,8 +91,8 @@ class LifecycleCleanupTests(unittest.IsolatedAsyncioTestCase):
         state = types.ModuleType("state")
         state.State = FakeState
         store = types.ModuleType("store")
-        store.FileStore = object
-        store.TelegramStore = object
+        store.FileStore = FakeStore
+        store.TelegramStore = FakeStore
         self.modules = patch.dict(
             sys.modules,
             {
