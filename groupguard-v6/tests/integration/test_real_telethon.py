@@ -226,7 +226,7 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertEqual(event.chat_id, -1000000123456)
         self.assertEqual(event.sender_id, 99)
         self.assertEqual(event.raw_text, "caption on second item")
-        self.assertTrue(event.chat.broadcast)
+        self.assertTrue(event.is_channel)
 
     def test_real_album_builder_ignores_messages_without_grouped_id(self):
         message = types.Message(
