@@ -307,6 +307,44 @@ class RealTelethonCompatibilityTests(unittest.TestCase):
         self.assertFalse(left.user_kicked)
         self.assertEqual(left.user_id, 99)
 
+    def test_real_channel_post_and_edit_updates_build_matching_events(self):
+        peer = types.PeerChannel(channel_id=123456)
+        original = types.Message(
+            id=19,
+            peer_id=peer,
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="original channel post",
+            post=True,
+        )
+        edited = types.Message(
+            id=19,
+            peer_id=peer,
+            from_id=types.PeerUser(user_id=99),
+            date=datetime.now(timezone.utc),
+            message="edited channel post",
+            post=True,
+            edit_date=datetime.now(timezone.utc),
+        )
+
+        new_event = events.NewMessage(incoming=True).build(
+            types.UpdateNewChannelMessage(message=original, pts=11, pts_count=1)
+        )
+        edited_event = events.MessageEdited().build(
+            types.UpdateEditChannelMessage(message=edited, pts=12, pts_count=1)
+        )
+
+        self.assertIsNotNone(new_event)
+        self.assertIsNotNone(edited_event)
+        self.assertEqual(new_event.chat_id, -1000000123456)
+        self.assertEqual(edited_event.chat_id, -1000000123456)
+        self.assertEqual(new_event.sender_id, 99)
+        self.assertEqual(edited_event.sender_id, 99)
+        self.assertEqual(new_event.raw_text, "original channel post")
+        self.assertEqual(edited_event.raw_text, "edited channel post")
+        self.assertTrue(new_event.message.post)
+        self.assertTrue(edited_event.message.post)
+
 
 if __name__ == "__main__":
     unittest.main()
