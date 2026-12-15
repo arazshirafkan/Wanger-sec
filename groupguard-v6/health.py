@@ -34,16 +34,24 @@ def start_server(health: Health, port: int) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def _respond(self, head_only: bool) -> None:
             path = self.path.split("?", 1)[0].rstrip("/") or "/"
-            snap = health.snapshot()
-            # /health (and /) always answer 200 so Render keeps the service
-            # alive; /status answers 503 unless Telegram is connected, which
-            # is handy for an optional second cron-job.org alert.
-            code = 200
-            if path == "/status" and snap["telegram"] != "connected":
-                code = 503
-            body = json.dumps(snap).encode("utf-8")
+
+            # Keep Render and cron-job.org probes deliberately tiny. Some
+            # uptime providers reject otherwise healthy endpoints when their
+            # response body exceeds a configured response-size limit.
+            if path in ("/", "/health"):
+                code = 200
+                content_type = "text/plain; charset=utf-8"
+                body = b"ok"
+            else:
+                snap = health.snapshot()
+                code = 200
+                if path == "/status" and snap["telegram"] != "connected":
+                    code = 503
+                content_type = "application/json; charset=utf-8"
+                body = json.dumps(snap, separators=(",", ":")).encode("utf-8")
+
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
