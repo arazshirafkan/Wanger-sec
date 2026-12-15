@@ -22,38 +22,44 @@ class HealthEndpointTests(unittest.TestCase):
             conn.request(method, path)
             response = conn.getresponse()
             body = response.read()
-            return response.status, body
+            return response.status, response.getheader("Content-Type"), body
         finally:
             conn.close()
 
-    def test_health_is_200_while_starting_and_reports_status(self):
-        status, body = self.request("GET", "/health")
+    def test_health_is_tiny_plain_text_200_while_starting(self):
+        status, content_type, body = self.request("GET", "/health")
         self.assertEqual(status, 200)
-        payload = json.loads(body)
-        self.assertEqual(payload["service"], "groupguard")
-        self.assertEqual(payload["telegram"], "starting")
+        self.assertTrue(content_type.startswith("text/plain"))
+        self.assertEqual(body, b"ok")
+        self.assertLessEqual(len(body), 2)
 
     def test_status_is_503_until_telegram_is_connected(self):
-        status, body = self.request("GET", "/status")
+        status, content_type, body = self.request("GET", "/status")
         self.assertEqual(status, 503)
+        self.assertTrue(content_type.startswith("application/json"))
         self.assertEqual(json.loads(body)["telegram"], "starting")
 
         self.health.set("reconnecting", "TimeoutError")
-        status, body = self.request("GET", "/status")
+        status, _content_type, body = self.request("GET", "/status")
         self.assertEqual(status, 503)
         self.assertEqual(json.loads(body)["telegram"], "reconnecting")
 
     def test_status_becomes_200_after_connection(self):
         self.health.set("connected")
-        status, body = self.request("GET", "/status")
+        status, _content_type, body = self.request("GET", "/status")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["telegram"], "connected")
 
     def test_head_returns_headers_without_a_body(self):
         self.health.set("connected")
-        status, body = self.request("HEAD", "/status")
+        status, _content_type, body = self.request("HEAD", "/status")
         self.assertEqual(status, 200)
         self.assertEqual(body, b"")
+
+    def test_root_is_also_a_tiny_health_response(self):
+        status, _content_type, body = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"ok")
 
 
 if __name__ == "__main__":
