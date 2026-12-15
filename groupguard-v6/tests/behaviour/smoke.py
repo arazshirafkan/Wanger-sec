@@ -96,30 +96,36 @@ async def scenario(authorized, expect_status, expect_status_code):
     loop = asyncio.get_running_loop()
     task = asyncio.ensure_future(main.amain())
     await asyncio.sleep(1.0)
+
+    # /health is the tiny liveness probe used by Render and cron-job.org.
     code, body = await loop.run_in_executor(None, get, port, "/health")
     assert code == 200, code
+    assert body == b"ok", body
+
+    # Telegram readiness and diagnostics belong on /status, not /health.
+    code, body = await loop.run_in_executor(None, get, port, "/status")
+    assert code == expect_status_code, code
     snap = json.loads(body)
     assert snap["telegram"] == expect_status, snap
-    code, _ = await loop.run_in_executor(None, get, port, "/status")
-    assert code == expect_status_code, code
+
     code, body = await loop.run_in_executor(None, get, port, "/health", "HEAD")
     assert code == 200 and body == b"", (code, body)
     if authorized:
         c = SmokeClient.instances[0]
         assert c.kw.get("flood_sleep_threshold") == 120, c.kw
-        assert any(t == 1000 and "آنلاین" in x for t, x in c.sent), c.sent   # startup hello reached the owner
+        assert any(t == 1000 and "آنلاین" in x for t, x in c.sent), c.sent
     os.kill(os.getpid(), signal.SIGTERM)
     rc = await asyncio.wait_for(task, 10)
     assert rc == 0, rc
     if authorized:
-        assert not SmokeClient.instances[0].connected          # disconnected cleanly
-    print(f"ok: authorized={authorized} -> telegram={snap['telegram']}, /status={code and expect_status_code}")
+        assert not SmokeClient.instances[0].connected
+    print(f"ok: authorized={authorized} -> telegram={snap['telegram']}, /status={expect_status_code}")
 
 
 async def config_error():
     for k in ("API_ID", "API_HASH", "TG_SESSION", "OWNER_ID"):
         os.environ.pop(k, None)
-    os.chdir(tempfile.mkdtemp())                 # no .env here
+    os.chdir(tempfile.mkdtemp())
     rc = await main.amain()
     assert rc == 1, rc
     print("ok: missing settings -> exit code 1")
