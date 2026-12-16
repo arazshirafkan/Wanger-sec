@@ -372,10 +372,11 @@ class HealthServerTests(unittest.TestCase):
             self.assertEqual(get("/status")[0], 200)
             h.set("session_invalid", "AuthKeyDuplicatedError")
             self.assertEqual(get("/health")[0], 200)            # keep Render happy
+            self.assertEqual(get("/health")[1], b"ok")            # deliberately tiny for uptime probes
             self.assertEqual(get("/status")[0], 503)
+            self.assertIn(b"session_invalid", get("/status")[1])  # diagnostics live on /status
             status, body = get("/health", "HEAD")
             self.assertEqual((status, body), (200, b""))
-            self.assertIn(b"session_invalid", get("/health")[1])
         finally:
             server.shutdown()
             server.server_close()
