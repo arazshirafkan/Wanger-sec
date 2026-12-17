@@ -2,7 +2,7 @@ name: GroupGuard CI
 
 on:
   push:
-    branches: [main, v4-update, version-6-update, v6-deploy-prep]
+    branches: ['**']
   pull_request:
     branches: [main]
   workflow_dispatch:

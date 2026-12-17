@@ -52,7 +52,7 @@ def _int(name: str, default=None, minimum: int = 0) -> int:
     try:
         value = int(raw)
     except ValueError:
-        raise ConfigError(f"مقدار {name} باید عدد باشد (الان: {raw!r}).")
+        raise ConfigError(f"مقدار {name} باید عدد معتبر باشد.")
     if value < minimum:
         raise ConfigError(f"مقدار {name} باید حداقل {minimum} باشد.")
     return value
@@ -76,7 +76,7 @@ def _names(name: str, allowed: set, default: str) -> FrozenSet[str]:
     items = {x.strip().lower() for x in raw.split(",") if x.strip()}
     bad = items - allowed
     if bad:
-        raise ConfigError(f"مقدار نامعتبر در {name}: {', '.join(sorted(bad))} (مجاز: {', '.join(sorted(allowed))})")
+        raise ConfigError(f"مقدار {name} شامل گزینه پشتیبانی‌نشده است.")
     return frozenset(items)
 
 
@@ -183,7 +183,7 @@ def load_config() -> Config:
     tz_raw = _get("TIMEZONE", "Asia/Tehran") or "Asia/Tehran"
     got = resolve_tz(tz_raw)
     if got is None:
-        raise ConfigError(f"مقدار TIMEZONE شناخته نشد: {tz_raw!r} (مثال: Asia/Tehran یا Europe/Rome یا +3:30).")
+        raise ConfigError("مقدار TIMEZONE شناخته نشد (مثال: Asia/Tehran یا Europe/Rome یا +3:30).")
     tz_name = got[1]
     similarity = _int("SIMILARITY", default=65, minimum=30)
     if similarity > 100:
