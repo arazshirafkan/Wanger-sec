@@ -58,7 +58,7 @@ python run_tests.py
 برای بیدار نگه‌داشتن سرویس Render رایگان، از آدرس زیر استفاده می‌شود:
 
 ```
-https://YOUR-SERVICE.onrender.com/health
+https://YOUR-SERVICE.onrender.com/ping
 ```
 
 وضعیت اتصال تلگرام:
@@ -67,7 +67,7 @@ https://YOUR-SERVICE.onrender.com/health
 https://YOUR-SERVICE.onrender.com/status
 ```
 
-`/health` برای سلامت سرویس HTTP پاسخ 200 می‌دهد؛ `/status` فقط در صورت اتصال تلگرام پاسخ 200 خواهد داد.
+`/ping` نقطهٔ اختصاصی cron-job.org است و با پاسخ HTTP 200 و بدنهٔ صفر بایتی جواب می‌دهد. `/health` نیز برای Health Check خود Render همین پاسخ خالی را می‌دهد. `/status` فقط برای عیب‌یابی انسانی است و هنگام قطع بودن تلگرام پاسخ 503 می‌دهد؛ آن را به cron-job.org نده.
 
 ## هشدار امنیتی
 
