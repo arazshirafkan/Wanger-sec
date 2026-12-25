@@ -1,5 +1,4 @@
-"""Tiny web server so Render sees an open port and cron-job.org has
-something to ping. Uses only the standard library."""
+"""Tiny web server for Render liveness and cron-job.org pings."""
 from __future__ import annotations
 
 import json
@@ -35,27 +34,37 @@ def start_server(health: Health, port: int) -> ThreadingHTTPServer:
         def _respond(self, head_only: bool) -> None:
             path = self.path.split("?", 1)[0].rstrip("/") or "/"
 
-            # Keep Render and cron-job.org probes deliberately tiny. Some
-            # uptime providers reject otherwise healthy endpoints when their
-            # response body exceeds a configured response-size limit.
-            if path in ("/", "/health"):
+            # Liveness endpoints never return a document, HTML, JSON, or logs.
+            # An empty 200 response is the smallest possible successful probe.
+            if path in ("/", "/health", "/ping"):
                 code = 200
-                content_type = "text/plain; charset=utf-8"
-                body = b"ok"
-            else:
+                body = b""
+                content_type = None
+            elif path == "/status":
                 snap = health.snapshot()
-                code = 200
-                if path == "/status" and snap["telegram"] != "connected":
-                    code = 503
+                code = 200 if snap["telegram"] == "connected" else 503
+                # Diagnostics are deliberately bounded; this endpoint is not
+                # the uptime ping and must never stream arbitrary exception text.
+                payload = {
+                    "service": "groupguard",
+                    "telegram": str(snap["telegram"])[:32],
+                    "detail": str(snap["detail"])[:64],
+                    "uptime_seconds": snap["uptime_seconds"],
+                }
+                body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
                 content_type = "application/json; charset=utf-8"
-                body = json.dumps(snap, separators=(",", ":")).encode("utf-8")
+            else:
+                code = 404
+                body = b""
+                content_type = None
 
             self.send_response(code)
-            self.send_header("Content-Type", content_type)
+            if content_type:
+                self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            if not head_only:
+            if not head_only and body:
                 self.wfile.write(body)
 
         def do_GET(self):
@@ -64,7 +73,7 @@ def start_server(health: Health, port: int) -> ThreadingHTTPServer:
         def do_HEAD(self):
             self._respond(True)
 
-        def log_message(self, *args):  # keep the logs clean
+        def log_message(self, *args):
             pass
 
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
