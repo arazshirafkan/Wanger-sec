@@ -1,19 +1,20 @@
 """Where the state is kept between restarts.
 
 Render's free plan wipes the disk on every restart, so by default the state
-is stored as a small JSON file in the account's own "Saved Messages".
-For running on your own computer/VPS there is also a plain-file store.
+is stored as a compressed JSON document in the account's own "Saved Messages".
+Older uncompressed JSON backups remain readable.
 """
 from __future__ import annotations
 
-import io
+import gzip
 import logging
 import os
 from typing import List, Optional
 
 log = logging.getLogger("groupguard.store")
 
-STATE_FILENAME = "groupguard_state.json"
+STATE_FILENAME = "groupguard_state.json.gz"
+LEGACY_STATE_FILENAME = "groupguard_state.json"
 
 
 class FileStore:
@@ -35,11 +36,18 @@ class FileStore:
 
 
 class TelegramStore:
-    """State as a document in 'Saved Messages' (newest copy wins)."""
+    """Compressed state document in 'Saved Messages' (newest valid copy wins)."""
 
     def __init__(self, client):
         self.client = client
         self._ids: List[int] = []
+
+    @staticmethod
+    def _decode(data: bytes) -> str:
+        # gzip magic bytes; plain JSON is retained for backward compatibility.
+        if data[:2] == b"\\x1f\\x8b":
+            data = gzip.decompress(data)
+        return data.decode("utf-8")
 
     async def load(self) -> Optional[str]:
         from telethon.tl.types import InputMessagesFilterDocument
@@ -50,18 +58,16 @@ class TelegramStore:
         found_ids = []
         async for m in self.client.iter_messages("me", limit=None, filter=InputMessagesFilterDocument):
             f = getattr(m, "file", None)
-            if f is None or f.name != STATE_FILENAME:
+            if f is None or f.name not in (STATE_FILENAME, LEGACY_STATE_FILENAME):
                 continue
             found_ids.append(m.id)
             data = await self.client.download_media(m, file=bytes)
             try:
-                text = data.decode("utf-8")
+                text = self._decode(data)
                 # Syntax alone is not enough: a JSON document with an invalid
                 # state shape must not hide an older, recoverable backup.
                 from state import State
                 State.from_json(text)
-                # Keep every copy encountered so far (including corrupt newer
-                # copies) eligible for cleanup on the next successful save.
                 self._ids = found_ids
                 return text
             except Exception:
@@ -76,12 +82,15 @@ class TelegramStore:
         )
 
     async def save(self, text: str) -> None:
-        bio = io.BytesIO(text.encode("utf-8"))
+        raw = text.encode("utf-8")
+        compressed = gzip.compress(raw, compresslevel=9, mtime=0)
+        bio = __import__("io").BytesIO(compressed)
         bio.name = STATE_FILENAME
         sent = await self.client.send_file(
-            "me", bio, caption="GroupGuard state - do not delete",
+            "me", bio, caption="GroupGuard state (compressed) - do not delete",
             force_document=True, silent=True,
         )
+        log.info("state saved: %d bytes -> %d bytes (gzip)", len(raw), len(compressed))
         old, self._ids = self._ids, [sent.id]
         if old:
             try:
