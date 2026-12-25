@@ -46,7 +46,7 @@ class TelegramStore:
     @staticmethod
     def _decode(data: bytes) -> str:
         # gzip magic bytes; plain JSON is retained for backward compatibility.
-        if data[:2] == b"\\x1f\\x8b":
+        if data[:2] == bytes((31, 139)):
             data = gzip.decompress(data)
         return data.decode("utf-8")
 
