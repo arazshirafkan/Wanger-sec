@@ -97,10 +97,10 @@ async def scenario(authorized, expect_status, expect_status_code):
     task = asyncio.ensure_future(main.amain())
     await asyncio.sleep(1.0)
 
-    # /health is the tiny liveness probe used by Render and cron-job.org.
+    # /health is the zero-byte liveness probe used by Render and cron-job.org.
     code, body = await loop.run_in_executor(None, get, port, "/health")
     assert code == 200, code
-    assert body == b"ok", body
+    assert body == b"", body
 
     # Telegram readiness and diagnostics belong on /status, not /health.
     code, body = await loop.run_in_executor(None, get, port, "/status")
