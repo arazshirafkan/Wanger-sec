@@ -1,10 +1,11 @@
 """Telegram state storage must find backups beyond an arbitrary history window."""
 import asyncio
+import gzip
 import json
 import unittest
 from types import SimpleNamespace
 
-from store import STATE_FILENAME, TelegramStore
+from store import LEGACY_STATE_FILENAME, STATE_FILENAME, TelegramStore
 
 
 class Message:
@@ -19,6 +20,8 @@ class Client:
         self.messages = messages
         self.limit = "not-called"
         self.yielded = 0
+        self.sent = None
+        self.deleted = None
 
     async def iter_messages(self, entity, *, limit, filter):
         self.limit = limit
@@ -28,6 +31,13 @@ class Client:
 
     async def download_media(self, message, file=None):
         return message.data
+
+    async def send_file(self, entity, bio, **kwargs):
+        self.sent = (bio.read(), bio.name, kwargs)
+        return SimpleNamespace(id=999)
+
+    async def delete_messages(self, entity, ids):
+        self.deleted = ids
 
 
 class TelegramStoreTests(unittest.TestCase):
@@ -47,6 +57,37 @@ class TelegramStoreTests(unittest.TestCase):
             self.assertEqual(client.yielded, 401)
             self.assertEqual(store._ids, [0])
 
+        asyncio.run(run())
+
+    def test_reads_compressed_state(self):
+        async def run():
+            raw = json.dumps({"admins": {"123": "owner"}})
+            client = Client([Message(12, gzip.compress(raw.encode("utf-8")))])
+            store = TelegramStore(client)
+            self.assertEqual(await store.load(), raw)
+            self.assertEqual(store._ids, [12])
+        asyncio.run(run())
+
+    def test_reads_legacy_uncompressed_filename(self):
+        async def run():
+            raw = json.dumps({"admins": {"123": "owner"}})
+            client = Client([Message(12, raw.encode("utf-8"), LEGACY_STATE_FILENAME)])
+            store = TelegramStore(client)
+            self.assertEqual(await store.load(), raw)
+        asyncio.run(run())
+
+    def test_save_uploads_gzip_and_removes_previous_copy(self):
+        async def run():
+            raw = json.dumps({"admins": {"123": "owner"}}) * 100
+            client = Client([])
+            store = TelegramStore(client)
+            store._ids = [1, 2]
+            await store.save(raw)
+            payload, filename, kwargs = client.sent
+            self.assertEqual(filename, STATE_FILENAME)
+            self.assertEqual(gzip.decompress(payload).decode("utf-8"), raw)
+            self.assertLess(len(payload), len(raw))
+            self.assertEqual(client.deleted, [1, 2])
         asyncio.run(run())
 
     def test_skips_corrupt_newer_copy_and_uses_older_valid_copy(self):
