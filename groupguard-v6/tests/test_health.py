@@ -26,12 +26,10 @@ class HealthEndpointTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_health_is_tiny_plain_text_200_while_starting(self):
-        status, content_type, body = self.request("GET", "/health")
+    def test_health_is_empty_200_while_starting(self):
+        status, _content_type, body = self.request("GET", "/health")
         self.assertEqual(status, 200)
-        self.assertTrue(content_type.startswith("text/plain"))
-        self.assertEqual(body, b"ok")
-        self.assertLessEqual(len(body), 2)
+        self.assertEqual(body, b"")
 
     def test_status_is_503_until_telegram_is_connected(self):
         status, content_type, body = self.request("GET", "/status")
@@ -56,10 +54,23 @@ class HealthEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, b"")
 
-    def test_root_is_also_a_tiny_health_response(self):
+    def test_root_is_also_an_empty_health_response(self):
         status, _content_type, body = self.request("GET", "/")
         self.assertEqual(status, 200)
-        self.assertEqual(body, b"ok")
+        self.assertEqual(body, b"")
+
+    def test_dedicated_ping_endpoint_has_no_response_body(self):
+        for method in ("GET", "HEAD"):
+            with self.subTest(method=method):
+                status, _content_type, body = self.request(method, "/ping")
+                self.assertEqual(status, 200)
+                self.assertEqual(body, b"")
+
+    def test_status_response_is_bounded_even_with_long_diagnostic(self):
+        self.health.set("reconnecting", "x" * 10000)
+        status, _content_type, body = self.request("GET", "/status")
+        self.assertEqual(status, 503)
+        self.assertLessEqual(len(body), 256)
 
 
 if __name__ == "__main__":
