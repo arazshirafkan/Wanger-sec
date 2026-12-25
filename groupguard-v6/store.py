@@ -7,6 +7,7 @@ Older uncompressed JSON backups remain readable.
 from __future__ import annotations
 
 import gzip
+import io
 import logging
 import os
 from typing import List, Optional
@@ -84,7 +85,7 @@ class TelegramStore:
     async def save(self, text: str) -> None:
         raw = text.encode("utf-8")
         compressed = gzip.compress(raw, compresslevel=9, mtime=0)
-        bio = __import__("io").BytesIO(compressed)
+        bio = io.BytesIO(compressed)
         bio.name = STATE_FILENAME
         sent = await self.client.send_file(
             "me", bio, caption="GroupGuard state (compressed) - do not delete",
